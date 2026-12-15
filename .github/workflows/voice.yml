@@ -82,4 +82,4 @@ jobs:
             -c 'set -eux
               test -z "$(ls -A /app/omnivoice_data 2>/dev/null)"
               test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml
-              test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 || test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/Scripts/python.exe'
+              test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/pyvenv.cfg'
