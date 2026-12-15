@@ -1,0 +1,7 @@
+FROM ghcr.io/debpalash/voicestudio@sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99
+RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
+COPY gateway/voice_proxy.py /opt/gpu-studio/voice_proxy.py
+COPY gateway/voice_start.sh /opt/gpu-studio/voice_start.sh
+RUN sed -i 's/\r$//' /opt/gpu-studio/voice_start.sh && chmod 755 /opt/gpu-studio/voice_start.sh
+HEALTHCHECK NONE
+ENTRYPOINT ["/opt/gpu-studio/voice_start.sh"]
