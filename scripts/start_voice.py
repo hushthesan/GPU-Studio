@@ -2,7 +2,7 @@
 import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GROUP = 'gpu-voice-secure'
+GROUP = 'gpu-voice-final'
 GPU = 'a5db5c50-cbcb-4596-ae80-6a0c8090d80f'
 IMAGE_PREFIX = 'ghcr.io/hushthesan/gpu-studio@sha256:'
 

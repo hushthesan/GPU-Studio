@@ -12,7 +12,7 @@ def main():
     base=env['VOICE_GATEWAY_URL'].rstrip('/'); parsed=urllib.parse.urlsplit(base)
     if parsed.scheme!='https' or not parsed.hostname or not parsed.hostname.endswith('.salad.cloud') or parsed.path or parsed.query or parsed.fragment: raise SystemExit('Invalid gateway URL')
     guard='https://gpu-studio-safety.'+env['GPU_WORKERS_SUBDOMAIN']+'.workers.dev'
-    salad='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/gpu-voice-secure'
+    salad='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/gpu-voice-final'
     s=requests.Session(); s.trust_env=False
     basic='Basic '+base64.b64encode(('studio:'+env['STUDIO_PASSWORD']).encode()).decode()
     try:
