@@ -1,0 +1,73 @@
+name: Verify VoiceStudio image (no rebuild)
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: 'Image digest to verify (sha256:...), no rebuild'
+        required: true
+        default: 'sha256:ce0ce0119e326a700224aacd20b1e8a637b132eae247c23396ad24a903ffa418'
+permissions:
+  contents: read
+  packages: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ github.event.inputs.digest }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          docker system prune -af --volumes || true
+          df -h
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Trivy
+        # Pinned by commit, same as voice.yml's secret-scan step, for the same
+        # supply-chain reason (a 2026 incident re-pointed trivy-action tags).
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.70.0
+      - name: Scan the existing image for leaked secrets (authenticated, retried)
+        # Anonymous GHCR pulls on GitHub-hosted runners hit TOOMANYREQUESTS on
+        # an image this size (base + CosyVoice venv/weights). Authenticate
+        # with the same token as docker/login-action, and distinguish a real
+        # secret finding (do not retry) from a transient/analysis error
+        # (retry with backoff) by Trivy's own FATAL marker, not exit code
+        # alone — a crashed scan and a real finding can share an exit code.
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          for attempt in 1 2 3 4 5 6; do
+            if trivy image --scanners secret --severity CRITICAL,HIGH --exit-code 1 --timeout 20m "$IMAGE" > scan.log 2>&1; then
+              echo "Secret scan clean on attempt $attempt"
+              cat scan.log
+              exit 0
+            fi
+            cat scan.log
+            if grep -q "FATAL" scan.log; then
+              wait=$((attempt*30))
+              echo "Transient/analysis error on attempt $attempt — retrying in ${wait}s"
+              sleep "$wait"
+              continue
+            fi
+            echo "Trivy reported CRITICAL/HIGH secret findings — failing, not retrying."
+            exit 1
+          done
+          echo "Secret scan did not complete cleanly after 6 attempts (all transient/analysis errors)"
+          exit 1
+      - name: Verify CosyVoice landed outside the restore path
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c '
+            set -eux
+            test -z "$(ls -A /app/omnivoice_data 2>/dev/null)"
+            test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml
+            test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 || test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/Scripts/python.exe'

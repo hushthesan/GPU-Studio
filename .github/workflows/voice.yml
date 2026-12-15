@@ -37,15 +37,44 @@ jobs:
       - name: Disk space after build
         if: always()
         run: df -h
-      - name: Scan published image for leaked secrets
-        # Pinned by commit (v0.36.0, the latest release) rather than tag: a 2026
-        # supply-chain incident re-pointed earlier trivy-action tags.
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+      - name: Install Trivy
+        # Pinned by commit, not tag: a 2026 supply-chain incident re-pointed
+        # trivy-action/trivy tool tags.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
-          image-ref: ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
-          scanners: secret
-          exit-code: '1'
-          severity: 'CRITICAL,HIGH'
+          version: v0.70.0
+      - name: Scan published image for leaked secrets (authenticated, retried)
+        # Anonymous GHCR pulls on GitHub-hosted runners hit TOOMANYREQUESTS on
+        # an image this size (base + CosyVoice venv/weights) — docker login
+        # alone doesn't carry over to Trivy's own registry client, so it
+        # needs its own credentials. Distinguish a real secret finding (do
+        # not retry) from a transient/analysis error (retry with backoff) by
+        # Trivy's own FATAL marker, not exit code alone — a crashed scan and
+        # a real finding can share an exit code.
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
+        run: |
+          set -u
+          for attempt in 1 2 3 4 5 6; do
+            if trivy image --scanners secret --severity CRITICAL,HIGH --exit-code 1 --timeout 20m "$IMAGE" > scan.log 2>&1; then
+              echo "Secret scan clean on attempt $attempt"
+              cat scan.log
+              exit 0
+            fi
+            cat scan.log
+            if grep -q "FATAL" scan.log; then
+              wait=$((attempt*30))
+              echo "Transient/analysis error on attempt $attempt — retrying in ${wait}s"
+              sleep "$wait"
+              continue
+            fi
+            echo "Trivy reported CRITICAL/HIGH secret findings — failing, not retrying."
+            exit 1
+          done
+          echo "Secret scan did not complete cleanly after 6 attempts (all transient/analysis errors)"
+          exit 1
       - name: Verify CosyVoice landed outside the restore path
         run: |
           docker run --rm --entrypoint sh \
