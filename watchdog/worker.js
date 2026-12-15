@@ -1,5 +1,5 @@
-﻿// VoiceStudio safety: at most 60 minutes of preparation and 6 minutes for the retry after the first test.
-const PREP_MAX=60*60*1000, RUN_MAX=6*60*1000, POLL=10000, MAX_GAP=45000;
+﻿// VoiceStudio safety: at most 60 minutes of preparation and 3 minutes for the remaining budget of this test.
+const PREP_MAX=60*60*1000, RUN_MAX=3*60*1000, POLL=10000, MAX_GAP=45000;
 export function confirmedStopped(group) {
   const s=group?.current_state,c=s?.instance_status_counts;
   return s?.status==='stopped' && c && ['running_count','creating_count','allocating_count','stopping_count'].every(k=>Number.isInteger(c[k])&&c[k]===0);

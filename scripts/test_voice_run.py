@@ -1,5 +1,5 @@
 """One short synthetic-reference clone, followed by immediate guarded stop."""
-import base64, io, json, os, pathlib, tempfile, time, urllib.parse, wave
+import base64, io, json, os, pathlib, tarfile, tempfile, time, urllib.parse, urllib.request, wave
 import requests
 import websocket
 from collect_voice import collect
@@ -37,7 +37,27 @@ def main():
         ws_url='wss://'+parsed.netloc+'/ws/tts?'+urllib.parse.urlencode({'ws_ticket':ticket})
         ws=websocket.create_connection(ws_url,timeout=15,cookie='__Host-gpu_studio='+cookie,origin=base,http_proxy_host=None)
         ws.close();print('WebSocket authentifié: OK',flush=True)
+        headers={'Authorization':'Bearer '+token,'Origin':base}
+        repo='k2-fsa/OmniVoice'
+        r=s.get(base+'/models/licenses/details/'+repo,headers=headers,timeout=15,allow_redirects=False);r.raise_for_status();info=r.json()
+        state=info.get('acceptance',{})
+        if state.get('repo_id')!=repo or state.get('category')!='noncommercial' or 'CC-BY-NC' not in str(state.get('license','')):
+            raise RuntimeError('Les conditions du modèle diffèrent des conditions acceptées')
+        if not state.get('accepted'):
+            r=s.post(base+'/models/licenses/accept',json={'repo_id':repo,'fingerprint':state['fingerprint'],'accepted':True},headers=headers,timeout=15,allow_redirects=False);r.raise_for_status()
+            if not r.json().get('accepted'):raise RuntimeError('Acceptation de licence non confirmée')
+        print('Licence OmniVoice non commerciale confirmée',flush=True)
         ref=ROOT/'voice-data'/'references'/'synthetic-test.wav'
+        with ref.open('rb') as source:
+            r=s.post(base+'/profiles',data={'name':'Synthetic test voice','kind':'clone','language':'en','ref_text':TEXT},files={'ref_audio':('reference.wav',source,'audio/wav')},headers=headers,timeout=30,allow_redirects=False)
+        r.raise_for_status();profile=r.json()
+        if not profile.get('id'):raise RuntimeError('Profil vocal non confirmé')
+        path,digest=collect(base,env['STUDIO_PASSWORD'],ROOT/'voice-data'/'configurations')
+        with tarfile.open(path,'r:gz') as archive:
+            names=archive.getnames()
+            if not any(name.endswith('omnivoice.db') for name in names) or not any(name.endswith('.wav') for name in names):
+                raise RuntimeError('Sauvegarde du profil ou de la configuration incomplète')
+        print('Profil et configuration sauvegardés:',path,'SHA256:',digest,flush=True)
         with ref.open('rb') as source:
             r=s.post(base+'/generate',data={'text':'Hello, this is a short voice cloning test.','language':'en','ref_text':TEXT},files={'ref_audio':('reference.wav',source,'audio/wav')},headers={'Authorization':'Bearer '+token,'Origin':base},timeout=360,allow_redirects=False)
         if not r.ok:
@@ -46,6 +66,9 @@ def main():
                 known = {'CSRF validation failed', 'authenticated consumer required', 'loopback origin required'}
                 code = detail.get('code','non communiqué') if isinstance(detail,dict) else (detail if detail in known else 'non communiqué')
                 print('Génération refusée, HTTP',r.status_code,'code:',code,flush=True)
+                if isinstance(detail,dict) and code == 'model_licence_required':
+                    for model in detail.get('models', []):
+                        print('Modèle nécessitant une autorisation:',model.get('repo_id'), 'licence:',model.get('license'),flush=True)
             except ValueError:
                 print('Génération refusée, HTTP',r.status_code,flush=True)
         r.raise_for_status()
@@ -61,9 +84,9 @@ def main():
         print('Audio saved:',result,flush=True)
         path,digest=collect(base,env['STUDIO_PASSWORD'],ROOT/'voice-data'/'configurations');print('Snapshot saved:',path,'SHA256:',digest,flush=True)
     finally:
-        try: requests.post(guard+'/stop',headers={'Authorization':'Bearer '+env['GUARD_TOKEN'],'User-Agent':'Mozilla/5.0'},timeout=10)
-        except requests.RequestException:pass
-        try: requests.post(salad+'/stop',headers={'Salad-Api-Key':env['SALAD_API_KEY']},timeout=10)
-        except requests.RequestException:pass
+        for url, stop_headers in ((guard+'/stop',{'Authorization':'Bearer '+env['GUARD_TOKEN'],'User-Agent':'Mozilla/5.0'}), (salad+'/stop',{'Salad-Api-Key':env['SALAD_API_KEY']})):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url,method='POST',headers=stop_headers),timeout=8): pass
+            except Exception: pass
 
 if __name__=='__main__':main()
