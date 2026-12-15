@@ -15,7 +15,7 @@ class VoiceGateway(unittest.IsolatedAsyncioTestCase):
                 async for msg in ws:
                     if msg.type == WSMsgType.TEXT: await ws.send_str(msg.data)
                 return ws
-            return web.Response(text='ready', headers={'Set-Cookie':'session=test; HttpOnly'})
+            return web.Response(text=req.headers.get('Authorization', 'ready'), headers={'Set-Cookie':'session=test; HttpOnly'})
         app = web.Application(); app.router.add_route('*', '/{tail:.*}', upstream)
         self.up = TestServer(app, host='127.0.0.1', port=3901); await self.up.start_server()
         self.client = TestClient(TestServer(proxy.create_app())); await self.client.start_server()
@@ -29,6 +29,13 @@ class VoiceGateway(unittest.IsolatedAsyncioTestCase):
     async def test_origin(self):
         r = await self.client.post('/_studio/snapshot', headers={**self.auth, 'Origin':'https://evil.test'})
         self.assertEqual(r.status, 403)
+    async def test_bearer_with_gateway_cookie(self):
+        r = await self.client.get('/', headers=self.auth)
+        cookie = r.cookies['__Host-gpu_studio'].value
+        r = await self.client.get('/', headers={'Authorization':'Bearer voice-session', 'Cookie':'__Host-gpu_studio='+cookie})
+        self.assertEqual(r.status, 200); self.assertEqual(await r.text(), 'Bearer voice-session')
+        r = await self.client.get('/', headers={'Authorization':'Bearer voice-session'})
+        self.assertEqual(r.status, 401)
     async def test_websocket(self):
         ws = await self.client.ws_connect('/ws', headers=self.auth)
         await ws.send_str('hello'); self.assertEqual((await ws.receive(timeout=5)).data, 'hello'); await ws.close()

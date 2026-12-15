@@ -7,6 +7,7 @@ import pathlib
 import sqlite3
 import tarfile
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
@@ -39,7 +40,13 @@ async def handle(req):
     if len(password) < 32:
         return web.Response(status=503)
     expected = 'Basic ' + base64.b64encode(('studio:' + password).encode()).decode()
-    if not hmac.compare_digest(req.headers.get('Authorization', ''), expected):
+    auth = req.headers.get('Authorization', '')
+    stamp = req.cookies.get('__Host-gpu_studio', '')
+    parts = stamp.split('.', 1)
+    valid_cookie = (len(parts) == 2 and parts[0].isdigit() and int(parts[0]) >= int(time.time()) and
+                    hmac.compare_digest(parts[1], hmac.digest(password.encode(), parts[0].encode(), 'sha256').hex()))
+    basic = hmac.compare_digest(auth, expected)
+    if not (basic or valid_cookie):
         return web.Response(status=401, headers={'WWW-Authenticate': 'Basic realm="VoiceStudio"', 'Cache-Control': 'no-store'})
     origin = req.headers.get('Origin')
     if origin and (urlsplit(origin).scheme != 'https' or urlsplit(origin).netloc != req.headers.get('Host')):
@@ -53,6 +60,8 @@ async def handle(req):
     target = 'http://127.0.0.1:3901' + req.rel_url.raw_path_qs
     omit = {'host', 'authorization', 'connection', 'upgrade', 'content-length', 'transfer-encoding', 'proxy-authorization'}
     headers = {k: v for k, v in req.headers.items() if k.lower() not in omit and not k.lower().startswith('sec-websocket-')}
+    if valid_cookie and auth.startswith('Bearer '):
+        headers['Authorization'] = auth
     async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=10)) as session:
         if req.headers.get('Upgrade', '').lower() == 'websocket':
             try:
@@ -75,6 +84,10 @@ async def handle(req):
         try:
             async with session.request(req.method, target, headers=headers, data=await req.read(), allow_redirects=False) as res:
                 response = web.StreamResponse(status=res.status, headers=[(k, v) for k, v in res.headers.items() if k.lower() not in ('connection', 'transfer-encoding', 'content-length', 'content-encoding')])
+                if basic:
+                    expires = str(int(time.time()) + 12 * 3600)
+                    signature = hmac.digest(password.encode(), expires.encode(), 'sha256').hex()
+                    response.set_cookie('__Host-gpu_studio', expires + '.' + signature, secure=True, httponly=True, samesite='Strict', path='/', max_age=12*3600)
                 await response.prepare(req)
                 async for chunk in res.content.iter_chunked(65536): await response.write(chunk)
                 await response.write_eof()

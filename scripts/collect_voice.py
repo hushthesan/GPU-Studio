@@ -1,5 +1,5 @@
 """Save an authenticated VoiceStudio snapshot locally, with no secret in arguments."""
-import base64, datetime, hashlib, json, os, pathlib, tarfile, tempfile, urllib.parse, urllib.request
+import argparse, base64, datetime, hashlib, json, os, pathlib, tarfile, tempfile, time, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -36,9 +36,21 @@ def collect(url, password, destination):
         if os.path.exists(temp): os.unlink(temp)
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--watch', action='store_true')
+    parser.add_argument('--interval', type=int, default=120)
+    args = parser.parse_args()
+    if args.interval < 30: raise SystemExit('Minimum interval: 30 seconds')
     env = dict(line.split('=',1) for line in (ROOT/'.env').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
     base = env.get('VOICE_GATEWAY_URL', '')
-    path, digest = collect(base, env.get('STUDIO_PASSWORD',''), ROOT/'voice-data'/'configurations')
-    print(json.dumps({'snapshot':str(path), 'sha256':digest}))
+    while True:
+        try:
+            path, digest = collect(base, env.get('STUDIO_PASSWORD',''), ROOT/'voice-data'/'configurations')
+            print(json.dumps({'snapshot':str(path), 'sha256':digest}), flush=True)
+        except Exception as exc:
+            print('Snapshot unavailable:', type(exc).__name__, flush=True)
+            if not args.watch: raise
+        if not args.watch: return
+        time.sleep(args.interval)
 
 if __name__ == '__main__': main()
