@@ -1,12 +1,11 @@
-﻿# GPU-Studio — prototype non déployé
+﻿# GPU Studio — état du PoC
 
-État : démonstration préparatoire, non autorisée au lancement. Aucun plafond absolu de 1 $ n'est garanti. Ne pas déclencher de test GPU avant autorisation explicite et vérification de la configuration de facturation.
+Le groupe Salad gpu-studio-poc est créé avec une RTX 4090 High, une seule instance, autostart désactivé ; état vérifié stopped, aucune instance active. Le Worker distant est déployé : armement, présence d'alarme, arrêt du groupe déjà arrêté et confirmation ont été vérifiés sans GPU. Le plafond de 1 $ n'est pas garanti.
 
-- Dockerfile épingle l'image Salad par digest. manifest.yml désigne le modèle DreamShaper 5 fp16, à télécharger au démarrage ; vérifier sa licence et son intégrité. Non construit et non exécuté.
-- .github/workflows/build.yml est un workflow manuel Actions vers GHCR ; nécessite un dépôt, ses autorisations packages:write et une vérification des quotas avant tout déclenchement. 14 Go sur runner : les gros builds décompressés peuvent échouer. Décomposer en couches n'accroît pas l'espace du runner ; un build en streaming nécessite des tests séparés.
-- watchdog/worker.js : alarme Durable Object à 13 minutes après armement, stop du groupe, réessai toutes les 20 s jusqu'à confirmation stricte d'état. Aucun appel start. Ne suffit pas comme contrôle financier absolu. Au-delà de 13 minutes effectives ou avec une panne fournisseur l'arrêt peut être tardif ; l'alarme doit être enregistrée AVANT tout démarrage. Secrets et identifiants du groupe à configurer sur Cloudflare ; pas de déploiement ici.
-- scripts/local_watchdog.py : temporisateur local autonome qui appelle directement STOP Salad. Il ne garantit rien si le PC dort ou perd sa connexion. À démarrer avant tout GPU, avec --org, --project et --group ; pas de fonction start automatique.
-- scripts/secrets.py : saisie locale masquée, fichier .env protégé par ACL Windows et exclus de Git/Docker. Ne pas communiquer les secrets dans le chat. Droits d'administration machine supérieurs possibles ; sauvegarder le fichier avec prudence. Cette interface n'a pas été testée avec des secrets réels.
-- La récupération d'images et l'interface native protégée ne sont pas implémentées. Les valeurs de groupes, permissions Cloudflare/GHCR, et statut de facturation n'ont pas été vérifiés. Le Worker et le client local ont été testés uniquement contre des réponses fictives ; aucun test cloud réel.
+La passerelle conteneur exige une authentification HTTP Basic, applique un contrôle d'origine et relaie HTTP et WebSocket vers ComfyUI sur localhost. Tests réalisés uniquement sur serveurs simulés : l'image a été construite mais l'accès du navigateur à un conteneur GPU réel reste à valider. Ne pas considérer cette intégration comme auditée en production.
 
-Tests locaux : tools/node.exe tests/worker.test.mjs ; python -m unittest discover -s tests -v. Node portable téléchargé depuis nodejs.org, non installé au niveau système.
+scripts/start_test.py refuse toute action sans --authorized-paid-test ; ensuite il vérifie la configuration, arme le Worker, lit l'alarme réellement enregistrée et lance la surveillance locale avant de demander le démarrage. Le lancement ne doit être utilisé qu'après autorisation explicite du test payant. Une panne simultanée ou un arrêt tardif peut dépasser 1 $. La protection ne contrôle pas les démarrages directs effectués en dehors de ce script.
+
+scripts/collect_outputs.py est lancé automatiquement par start_test.py et copie les médias des historiques accessibles sur le PC, en fichiers distincts. Testé en simulation ; la récupération réelle et complète, y compris après interruption ou remplacement du nœud, n'est pas garantie.
+
+La version active de l'image a été construite depuis le commit 370dbed et son manifeste a été accessible depuis GHCR ; les clés demeurent dans .env hors Git. Le modèle est téléchargé au démarrage et peut consommer du temps GPU facturable. Le groupe est actuellement arrêté et l'alarme n'est pas armée.
