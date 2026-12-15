@@ -33,6 +33,8 @@ def main():
     if not any(b.get('name')=='SALAD_GROUP' and b.get('text')==GROUP for b in bindings): raise SystemExit('Remote guard targets a different group')
     group = request(salad, sh); validate(group, digest[7:])
     configured = group.get('container', {}).get('environment_variables', {})
+    if configured.get('STUDIO_RESTORE_REQUIRED') != '1': raise SystemExit('Automatic restoration is not enabled')
+    if not list((ROOT/'voice-data'/'configurations').glob('*.tar.gz')): raise SystemExit('Local snapshot required')
     for key in ('STUDIO_PASSWORD', 'OMNIVOICE_API_KEY'):
         if len(env.get(key, '')) < 32 or not hmac.compare_digest(configured.get(key, ''), env[key]):
             raise SystemExit('Gateway or VoiceStudio credential is not confirmed')

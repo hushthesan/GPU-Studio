@@ -17,6 +17,9 @@ def main():
     anonymous_session=requests.Session(); anonymous_session.trust_env=False
     basic='Basic '+base64.b64encode(('studio:'+env['STUDIO_PASSWORD']).encode()).decode()
     try:
+        restored = False
+        snapshots = sorted((ROOT/'voice-data'/'configurations').glob('*.tar.gz'))
+        if not snapshots: raise RuntimeError('No local snapshot to restore')
         deadline=time.monotonic()+2400
         while time.monotonic()<deadline:
             try:
@@ -25,6 +28,12 @@ def main():
                     raise RuntimeError('Gateway did not enforce authentication (HTTP '+str(anonymous.status_code)+')')
                 if anonymous.status_code != 401:
                     time.sleep(5);continue
+                if not restored:
+                    with snapshots[-1].open('rb') as snapshot:
+                        rr=s.post(base+'/_studio/restore',headers={'Authorization':basic,'Origin':base},data=snapshot,timeout=120,allow_redirects=False)
+                    if rr.status_code not in (200, 409): raise RuntimeError('Snapshot restoration failed: HTTP '+str(rr.status_code))
+                    restored=True
+                    print('Local snapshot restored before application startup',flush=True)
                 r=s.get(base+'/',headers={'Authorization':basic},timeout=8,allow_redirects=False)
                 if r.status_code==200:break
             except requests.RequestException:pass

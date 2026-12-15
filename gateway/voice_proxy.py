@@ -11,8 +11,10 @@ import time
 from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from voice_restore import restore
 
 DATA = pathlib.Path('/app/omnivoice_data')
+RESTORE_MARKER = pathlib.Path('/tmp/voicestudio-restore-ready')
 SKIP = {'huggingface', 'models', '__pycache__'}
 
 def snapshot(target):
@@ -51,6 +53,21 @@ async def handle(req):
     origin = req.headers.get('Origin')
     if origin and (urlsplit(origin).scheme != 'https' or urlsplit(origin).netloc != req.headers.get('Host')):
         return web.Response(status=403)
+    if req.path == '/_studio/restore':
+        if req.method != 'POST' or not basic or not origin or os.environ.get('STUDIO_RESTORE_REQUIRED') != '1':
+            return web.Response(status=403)
+        marker = RESTORE_MARKER
+        if marker.exists():
+            return web.Response(status=409)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = pathlib.Path(tmp) / 'snapshot.tar.gz'
+                archive.write_bytes(await req.read())
+                await asyncio.to_thread(restore, archive, DATA)
+            marker.touch(exist_ok=False)
+            return web.json_response({'restored': True}, headers={'Cache-Control': 'no-store'})
+        except (ValueError, OSError, tarfile.TarError, sqlite3.DatabaseError):
+            return web.Response(status=400, text='Snapshot restore failed')
     if req.path == '/_studio/snapshot':
         if req.method != 'POST' or not origin:
             return web.Response(status=403)

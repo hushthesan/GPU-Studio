@@ -12,3 +12,4 @@ __pycache__/
 *.pyc
 voicestudio-source/
 voice-data/
+voicestudio-deployed/

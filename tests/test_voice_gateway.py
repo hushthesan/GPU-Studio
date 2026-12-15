@@ -1,5 +1,6 @@
 import base64, importlib.util, os, pathlib, sqlite3, tarfile, tempfile, unittest
-import socket
+import socket, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "gateway"))
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -42,6 +43,25 @@ class VoiceGateway(unittest.IsolatedAsyncioTestCase):
                 with tarfile.open(fileobj=io.BytesIO(await r.read()),mode='r:gz') as archive:
                     self.assertEqual(archive.extractfile('audio.wav').read(),b'voice')
             finally:proxy.DATA=old
+    async def test_restore_requires_auth_and_runs_once(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            db = sqlite3.connect(tmp/'original.db'); db.execute('create table settings(key text,value text)'); db.commit(); db.close()
+            content = io.BytesIO()
+            with tarfile.open(fileobj=content, mode='w:gz') as t: t.add(tmp/'original.db',arcname='omnivoice.db')
+            old_data, old_marker = proxy.DATA, proxy.RESTORE_MARKER
+            proxy.DATA = tmp/'restored'; proxy.RESTORE_MARKER = tmp/'ready'
+            os.environ['STUDIO_RESTORE_REQUIRED']='1'
+            headers={**self.auth,'Origin':'https://'+self.client.server.host+':'+str(self.client.server.port)}
+            try:
+                self.assertEqual((await self.client.post('/_studio/restore',data=content.getvalue())).status,401)
+                self.assertEqual((await self.client.post('/_studio/restore',headers=headers,data=content.getvalue())).status,200)
+                self.assertTrue(proxy.RESTORE_MARKER.exists())
+                self.assertEqual((await self.client.post('/_studio/restore',headers=headers,data=content.getvalue())).status,409)
+            finally:
+                proxy.DATA,proxy.RESTORE_MARKER = old_data,old_marker
+                os.environ.pop('STUDIO_RESTORE_REQUIRED',None)
     async def test_bearer_with_gateway_cookie(self):
         r = await self.client.get('/', headers=self.auth)
         cookie = r.cookies['__Host-gpu_studio'].value
