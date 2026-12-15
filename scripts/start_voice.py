@@ -1,5 +1,5 @@
 """Launch only a prevalidated, explicitly authorised VoiceStudio test."""
-import argparse, json, pathlib, subprocess, sys, time, urllib.request
+import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GROUP = 'gpu-voice-secure'
@@ -32,6 +32,10 @@ def main():
     bindings = settings.get('result',{}).get('bindings',[])
     if not any(b.get('name')=='SALAD_GROUP' and b.get('text')==GROUP for b in bindings): raise SystemExit('Remote guard targets a different group')
     group = request(salad, sh); validate(group, digest[7:])
+    configured = group.get('container', {}).get('environment_variables', {})
+    for key in ('STUDIO_PASSWORD', 'OMNIVOICE_API_KEY'):
+        if len(env.get(key, '')) < 32 or not hmac.compare_digest(configured.get(key, ''), env[key]):
+            raise SystemExit('Gateway or VoiceStudio credential is not confirmed')
     armed = False
     try:
         arm = request(guard+'/arm', gh, 'POST'); armed = bool(arm.get('armed'))

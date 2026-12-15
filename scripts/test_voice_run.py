@@ -1,6 +1,7 @@
 """One short synthetic-reference clone, followed by immediate guarded stop."""
 import base64, io, json, os, pathlib, tempfile, time, urllib.parse, wave
 import requests
+import websocket
 from collect_voice import collect
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -18,12 +19,21 @@ def main():
         deadline=time.monotonic()+2400
         while time.monotonic()<deadline:
             try:
+                anonymous=requests.get(base+'/',timeout=8,allow_redirects=False)
+                if anonymous.status_code not in (401, 502, 503, 504):
+                    raise RuntimeError('Gateway did not enforce authentication')
                 r=s.get(base+'/',headers={'Authorization':basic},timeout=8,allow_redirects=False)
                 if r.status_code==200:break
             except requests.RequestException:pass
             time.sleep(5)
         else:raise RuntimeError('VoiceStudio unavailable before deadline')
         r=s.post(base+'/api/auth/session',json={'transport':'bearer'},headers={'Authorization':'Bearer '+env['OMNIVOICE_API_KEY'],'Origin':base},timeout=15,allow_redirects=False);r.raise_for_status();token=r.json()['token']
+        r=s.post(base+'/api/auth/ws-ticket',json={'path':'/ws/tts'},headers={'Authorization':'Bearer '+token,'Origin':base},timeout=15,allow_redirects=False);r.raise_for_status();ticket=r.json()['ticket']
+        cookie=s.cookies.get('__Host-gpu_studio')
+        if not cookie: raise RuntimeError('Gateway session cookie missing')
+        ws_url='wss://'+parsed.netloc+'/ws/tts?'+urllib.parse.urlencode({'ws_ticket':ticket})
+        ws=websocket.create_connection(ws_url,timeout=15,cookie='__Host-gpu_studio='+cookie,origin=base,http_proxy_host=None)
+        ws.close();print('WebSocket authentifié: OK',flush=True)
         ref=ROOT/'voice-data'/'references'/'synthetic-test.wav'
         with ref.open('rb') as source:
             r=s.post(base+'/generate',data={'text':'Hello, this is a short voice cloning test.','language':'en','ref_text':TEXT},files={'ref_audio':('reference.wav',source,'audio/wav')},headers={'Authorization':'Bearer '+token,'Origin':base},timeout=360,allow_redirects=False)

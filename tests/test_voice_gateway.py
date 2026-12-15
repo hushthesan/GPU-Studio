@@ -29,6 +29,18 @@ class VoiceGateway(unittest.IsolatedAsyncioTestCase):
     async def test_origin(self):
         r = await self.client.post('/_studio/snapshot', headers={**self.auth, 'Origin':'https://evil.test'})
         self.assertEqual(r.status, 403)
+    async def test_snapshot_route_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data=pathlib.Path(tmp); (data/'audio.wav').write_bytes(b'voice')
+            old=proxy.DATA;proxy.DATA=data
+            try:
+                headers={**self.auth, 'Origin':'https://'+self.client.server.host+':'+str(self.client.server.port)}
+                r=await self.client.post('/_studio/snapshot',headers=headers)
+                self.assertEqual(r.status,200)
+                import io
+                with tarfile.open(fileobj=io.BytesIO(await r.read()),mode='r:gz') as archive:
+                    self.assertEqual(archive.extractfile('audio.wav').read(),b'voice')
+            finally:proxy.DATA=old
     async def test_bearer_with_gateway_cookie(self):
         r = await self.client.get('/', headers=self.auth)
         cookie = r.cookies['__Host-gpu_studio'].value

@@ -54,9 +54,10 @@ async def handle(req):
     if req.path == '/_studio/snapshot':
         if req.method != 'POST' or not origin:
             return web.Response(status=403)
-        with tempfile.NamedTemporaryFile(suffix='.tar.gz') as f:
-            await asyncio.to_thread(snapshot, f.name)
-            return web.Response(body=pathlib.Path(f.name).read_bytes(), content_type='application/gzip', headers={'Cache-Control': 'no-store'})
+        with tempfile.TemporaryDirectory() as directory:
+            filename = pathlib.Path(directory) / 'snapshot.tar.gz'
+            await asyncio.to_thread(snapshot, filename)
+            return web.Response(body=filename.read_bytes(), content_type='application/gzip', headers={'Cache-Control': 'no-store'})
     target = 'http://127.0.0.1:3901' + req.rel_url.raw_path_qs
     omit = {'host', 'authorization', 'connection', 'upgrade', 'content-length', 'transfer-encoding', 'proxy-authorization'}
     headers = {k: v for k, v in req.headers.items() if k.lower() not in omit and not k.lower().startswith('sec-websocket-')}
