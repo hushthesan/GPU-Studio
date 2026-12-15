@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+outputs/
+workflows-private/
+tools/
+salad-cloud-docs/
+comfyui-api/
+__pycache__/
+*.pyc

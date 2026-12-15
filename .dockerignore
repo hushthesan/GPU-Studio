@@ -1,0 +1,14 @@
+.env
+.env.*
+*.key
+*.pem
+.git
+comfyui-api
+outputs
+workflows-private
+salad-cloud-docs
+tools
+tests
+scripts
+watchdog
+**/__pycache__

@@ -1,0 +1,24 @@
+﻿# Étude GitHub Actions / Cloudflare — 15 décembre 2026
+
+## Vérifications effectuées gratuitement
+- Clone local de la documentation officielle Salad et du projet officiel Salad ComfyUI API. Aucun compte, secret ou ressource cloud créé.
+- Lecture directe anonyme du manifeste GHCR officiel comfy0.35.0-api1.19.2-torch2.13.0-cuda13.0-runtime : HTTP 200, 22 couches, 4 095 570 934 octets compressés, couche maximale 2 874 255 856 octets ; digest sha256:36aa037f13b3cac57457bfbae9d3a019dfebebb811f49c5488775a442b3daef2. Le manifeste seul ne teste pas extraction, build ou exécution.
+- Docker, GitHub CLI et Node non disponibles dans la session. Pas de test Actions/Worker réel, ni d'accès aux quotas de compte.
+
+## Images et GitHub Actions
+Salad accepte une image jusqu'à 35 Go compressés : https://docs.salad.com/container-engine/tutorials/quickstart . GHCR limite chaque couche à 10 Go et son téléversement à 10 minutes : https://docs.github.com/en/packages/working-with-the-container-registry/working-with-the-container-registry . Les objectifs 5, 15 et 30 Go compressés entrent dans le plafond théorique Salad mais pas nécessairement dans l'espace du runner ou disque une fois décompressés. Une seule couche de modèle de plus de 10 Go ne passe pas ; fractionner sans la reconstituer dans une couche finale trop grande.
+
+Le runner standard GitHub documente 14 Go de stockage ; il doit héberger également les fichiers temporaires et couches décompressées : https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax . Un build conventionnel de 15 ou 30 Go ne peut être considéré viable sur ce runner sans stratégie différente et essai ; streaming OCI éventuel à valider, sans supposer son efficacité. Actions standard est gratuit dans les dépôts publics ; en privé les minutes incluses et les limites de facturation s'appliquent : https://docs.github.com/en/billing/concepts/product-billing/github-actions . Vérifier le solde réel et bloquer les dépassements avant tout lancement ; le quota épuisé précédemment ne prouve pas l'état actuel. Le stockage GHCR est actuellement gratuit selon https://docs.github.com/en/billing/concepts/product-billing/github-packages ; aucun caractère permanent n'est garanti. Modèles et images privées selon leurs licences.
+
+## Arrêt indépendant
+Projet non déployé : un Worker autorisé et un Durable Object SQLite enregistrent l'identité du groupe, l'heure limite et l'état avant de lancer ; ne jamais démarrer sans confirmation persistée de l'alarme. À l'échéance anticipée, l'alarme envoie STOP au groupe entier et interroge le groupe et les instances jusqu'à confirmation effective : l'accusé d'acceptation seul ne prouve pas l'arrêt. Réarmer des tentatives idempotentes avec temporisation et journaux sans secrets ; alerte si état non confirmé. Un contrôle distinct et un mécanisme de secours sont nécessaires. Éviter les redémarrages concurrents et l'autoscaling. L'arrêt est indépendant du PC mais non garanti pendant une panne Cloudflare/Salad, quota épuisé ou échec d'authentification. Tester au moyen d'un faux serveur Salad avant tout usage réel.
+
+Cloudflare indique que les Durable Objects SQLite et leurs alarmes existent en plan gratuit ; quota partagé et dépassement peuvent empêcher les opérations : https://developers.cloudflare.com/durable-objects/platform/pricing/ . Les alarmes réessaient automatiquement au maximum six fois sur exception : https://developers.cloudflare.com/durable-objects/api/alarms/ . Un plafond Cloudflare peut suspendre les alarmes : https://developers.cloudflare.com/durable-objects/platform/spend-management/ . Aucun Worker ou Durable Object n'a été déployé ou testé.
+
+## Budget et cible
+RTX 4090 High : 0,44 $/heure, CPU et RAM inclus selon https://salad.com/pricing/ ; 15 minutes valent 0,11 $ pour une instance, hors frais éventuels et autres ressources. Le tarif et la disponibilité peuvent changer.
+
+Aucun plafond natif strict à 1 $ n'a été trouvé dans la documentation Salad étudiée. Le prépaiement est distinct d'un hard cap : recharge manuelle minimale 5 $, arrêt au solde nul dès que possible et facturation possible des dépassements, selon https://docs.salad.com/general/explanation/billing . Auto-recharge et solde du compte non vérifiés. Ne pas acheter de crédit ni activer la recharge automatique. Aucune garantie de dépense maximale de 1 $ possible avec les éléments vérifiés.
+
+## Étapes ultérieures
+Vérifier quotas et permissions des comptes, l'accès privé GHCR et la licence du modèle ; concevoir puis tester localement le workflow Actions et le Worker contre une API simulée ; confirmer un mécanisme budgétaire fournisseur contractuel fiable ; contrôler préalablement le coût et la capacité du runner. Aucun GPU sans nouvelle autorisation. Les 5/15/30 Go et les temps n'ont pas été mesurés en situation.
