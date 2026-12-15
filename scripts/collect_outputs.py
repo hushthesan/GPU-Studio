@@ -22,7 +22,7 @@ def collect(base,out,opener=urllib.request.urlopen, password=None):
     count=0
     for job_id,job in history.items():
         for node_id,node in job.get('outputs',{}).items():
-            for media in node.get('images',[]):
+            for media in (item for kind in ('images','gifs','videos','audio') for item in node.get(kind,[])):
                 name=media.get('filename',''); sub=media.get('subfolder',''); typ=media.get('type','output')
                 if not name or pathlib.PurePosixPath(name).name!=name or pathlib.PureWindowsPath(name).name!=name or typ!='output': continue
                 query=urllib.parse.urlencode({'filename':name,'subfolder':sub,'type':typ})
