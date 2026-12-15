@@ -1,0 +1,48 @@
+"""One short synthetic-reference clone, followed by immediate guarded stop."""
+import base64, io, json, os, pathlib, tempfile, time, urllib.parse, wave
+import requests
+from collect_voice import collect
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TEXT = 'Hello. This is a synthetic test voice, created only to verify a local voice generation system. The quick brown fox jumps over the lazy dog. Today we are testing a safe and temporary voice studio.'
+
+def main():
+    env = dict(line.split('=',1) for line in (ROOT/'.env').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
+    base=env['VOICE_GATEWAY_URL'].rstrip('/'); parsed=urllib.parse.urlsplit(base)
+    if parsed.scheme!='https' or not parsed.hostname or not parsed.hostname.endswith('.salad.cloud') or parsed.path or parsed.query or parsed.fragment: raise SystemExit('Invalid gateway URL')
+    guard='https://gpu-studio-safety.'+env['GPU_WORKERS_SUBDOMAIN']+'.workers.dev'
+    salad='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/gpu-voice-secure'
+    s=requests.Session(); s.trust_env=False
+    basic='Basic '+base64.b64encode(('studio:'+env['STUDIO_PASSWORD']).encode()).decode()
+    try:
+        deadline=time.monotonic()+2400
+        while time.monotonic()<deadline:
+            try:
+                r=s.get(base+'/',headers={'Authorization':basic},timeout=8,allow_redirects=False)
+                if r.status_code==200:break
+            except requests.RequestException:pass
+            time.sleep(5)
+        else:raise RuntimeError('VoiceStudio unavailable before deadline')
+        r=s.post(base+'/api/auth/session',json={'transport':'bearer'},headers={'Authorization':'Bearer '+env['OMNIVOICE_API_KEY'],'Origin':base},timeout=15,allow_redirects=False);r.raise_for_status();token=r.json()['token']
+        ref=ROOT/'voice-data'/'references'/'synthetic-test.wav'
+        with ref.open('rb') as source:
+            r=s.post(base+'/generate',data={'text':'Hello, this is a short voice cloning test.','language':'en','ref_text':TEXT},files={'ref_audio':('reference.wav',source,'audio/wav')},headers={'Authorization':'Bearer '+token,'Origin':base},timeout=360,allow_redirects=False)
+        r.raise_for_status()
+        with wave.open(io.BytesIO(r.content),'rb') as audio:
+            if audio.getnframes()==0:raise ValueError('Empty audio')
+        dest=ROOT/'voice-data'/'productions';dest.mkdir(parents=True,exist_ok=True)
+        fd,tmp=tempfile.mkstemp(dir=dest,prefix='.voice-')
+        try:
+            with os.fdopen(fd,'wb') as out:out.write(r.content);out.flush();os.fsync(out.fileno())
+            result=dest/('voice-test-'+time.strftime('%Y%m%d-%H%M%S')+'.wav');os.replace(tmp,result)
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+        print('Audio saved:',result,flush=True)
+        path,digest=collect(base,env['STUDIO_PASSWORD'],ROOT/'voice-data'/'configurations');print('Snapshot saved:',path,'SHA256:',digest,flush=True)
+    finally:
+        try: requests.post(guard+'/stop',headers={'Authorization':'Bearer '+env['GUARD_TOKEN'],'User-Agent':'Mozilla/5.0'},timeout=10)
+        except requests.RequestException:pass
+        try: requests.post(salad+'/stop',headers={'Salad-Api-Key':env['SALAD_API_KEY']},timeout=10)
+        except requests.RequestException:pass
+
+if __name__=='__main__':main()

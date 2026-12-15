@@ -60,6 +60,8 @@ async def handle(req):
     target = 'http://127.0.0.1:3901' + req.rel_url.raw_path_qs
     omit = {'host', 'authorization', 'connection', 'upgrade', 'content-length', 'transfer-encoding', 'proxy-authorization'}
     headers = {k: v for k, v in req.headers.items() if k.lower() not in omit and not k.lower().startswith('sec-websocket-')}
+    headers['Host'] = req.headers.get('Host', '')
+    headers['X-Forwarded-Proto'] = 'https'
     if valid_cookie and auth.startswith('Bearer '):
         headers['Authorization'] = auth
     async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=10)) as session:

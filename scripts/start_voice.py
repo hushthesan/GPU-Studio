@@ -1,0 +1,54 @@
+"""Launch only a prevalidated, explicitly authorised VoiceStudio test."""
+import argparse, json, pathlib, subprocess, sys, time, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GROUP = 'gpu-voice-secure'
+GPU = 'a5db5c50-cbcb-4596-ae80-6a0c8090d80f'
+IMAGE_PREFIX = 'ghcr.io/hushthesan/gpu-studio@sha256:'
+
+def request(url, headers, method='GET'):
+    q = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0', **headers}, method=method)
+    with urllib.request.urlopen(q, timeout=12) as response:
+        body = response.read(); return json.loads(body) if body else {}
+
+def validate(group, digest):
+    c = group.get('container', {}); network = group.get('networking', {}); state = group.get('current_state', {})
+    counts = state.get('instance_status_counts', {})
+    if group.get('name') != GROUP or group.get('priority') != 'high' or group.get('replicas') != 1 or group.get('autostart_policy') is not False: raise ValueError('Unsafe group configuration')
+    if c.get('image') != IMAGE_PREFIX + digest or c.get('resources', {}).get('gpu_classes') != [GPU]: raise ValueError('Unexpected image or GPU')
+    if network.get('port') != 3900 or network.get('auth') is not False or not network.get('dns', '').endswith('.salad.cloud'): raise ValueError('Unexpected gateway')
+    if state.get('status') != 'stopped' or any(counts.get(k) != 0 for k in ('allocating_count','creating_count','running_count','stopping_count')): raise ValueError('Group not fully stopped')
+
+def main():
+    parser = argparse.ArgumentParser(); parser.add_argument('--authorized', action='store_true'); args = parser.parse_args()
+    if not args.authorized: raise SystemExit('Explicit authorisation required')
+    env = dict(line.split('=',1) for line in (ROOT/'.env').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
+    digest = env.get('VOICE_IMAGE_DIGEST', '')
+    if not digest.startswith('sha256:') or len(digest) != 71: raise SystemExit('Verified image digest required')
+    salad = 'https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/' + GROUP
+    guard = 'https://gpu-studio-safety.' + env['GPU_WORKERS_SUBDOMAIN'] + '.workers.dev'
+    sh = {'Salad-Api-Key':env['SALAD_API_KEY']}; gh = {'Authorization':'Bearer '+env['GUARD_TOKEN']}
+    settings = request('https://api.cloudflare.com/client/v4/accounts/'+env['CLOUDFLARE_ACCOUNT_ID']+'/workers/scripts/gpu-studio-safety/settings', {'Authorization':'Bearer '+env['CLOUDFLARE_API_TOKEN']})
+    bindings = settings.get('result',{}).get('bindings',[])
+    if not any(b.get('name')=='SALAD_GROUP' and b.get('text')==GROUP for b in bindings): raise SystemExit('Remote guard targets a different group')
+    group = request(salad, sh); validate(group, digest[7:])
+    armed = False
+    try:
+        arm = request(guard+'/arm', gh, 'POST'); armed = bool(arm.get('armed'))
+        status = request(guard+'/status', gh); now = status.get('server_now'); alarm = status.get('alarm'); lease = status.get('lease') or {}
+        if not armed or not isinstance(now,int) or not isinstance(alarm,int) or not now < alarm <= now+30000 or lease.get('stop_requested') is not False: raise ValueError('Remote alarm unavailable')
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        watcher = subprocess.Popen([sys.executable, str(ROOT/'scripts'/'local_watchdog.py'), '--org','midas-voice','--project','default','--group',GROUP], creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        if watcher.poll() is not None: raise ValueError('Local watchdog unavailable')
+        request(salad+'/start', sh, 'POST')
+        print('Start requested with both guards active.')
+    except Exception:
+        if armed:
+            try: request(guard+'/stop', gh, 'POST')
+            except Exception: pass
+            try: request(salad+'/stop', sh, 'POST')
+            except Exception: pass
+        raise
+
+if __name__ == '__main__': main()
