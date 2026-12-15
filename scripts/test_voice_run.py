@@ -14,14 +14,17 @@ def main():
     guard='https://gpu-studio-safety.'+env['GPU_WORKERS_SUBDOMAIN']+'.workers.dev'
     salad='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/gpu-voice-final'
     s=requests.Session(); s.trust_env=False
+    anonymous_session=requests.Session(); anonymous_session.trust_env=False
     basic='Basic '+base64.b64encode(('studio:'+env['STUDIO_PASSWORD']).encode()).decode()
     try:
         deadline=time.monotonic()+2400
         while time.monotonic()<deadline:
             try:
-                anonymous=requests.get(base+'/',timeout=8,allow_redirects=False)
-                if anonymous.status_code not in (401, 502, 503, 504):
-                    raise RuntimeError('Gateway did not enforce authentication')
+                anonymous=anonymous_session.get(base+'/',timeout=8,allow_redirects=False)
+                if anonymous.status_code in (200, 201, 202, 204, 301, 302, 303, 307, 308):
+                    raise RuntimeError('Gateway did not enforce authentication (HTTP '+str(anonymous.status_code)+')')
+                if anonymous.status_code != 401:
+                    time.sleep(5);continue
                 r=s.get(base+'/',headers={'Authorization':basic},timeout=8,allow_redirects=False)
                 if r.status_code==200:break
             except requests.RequestException:pass
@@ -37,6 +40,14 @@ def main():
         ref=ROOT/'voice-data'/'references'/'synthetic-test.wav'
         with ref.open('rb') as source:
             r=s.post(base+'/generate',data={'text':'Hello, this is a short voice cloning test.','language':'en','ref_text':TEXT},files={'ref_audio':('reference.wav',source,'audio/wav')},headers={'Authorization':'Bearer '+token,'Origin':base},timeout=360,allow_redirects=False)
+        if not r.ok:
+            try:
+                body=r.json(); detail=body.get('detail',{})
+                known = {'CSRF validation failed', 'authenticated consumer required', 'loopback origin required'}
+                code = detail.get('code','non communiqué') if isinstance(detail,dict) else (detail if detail in known else 'non communiqué')
+                print('Génération refusée, HTTP',r.status_code,'code:',code,flush=True)
+            except ValueError:
+                print('Génération refusée, HTTP',r.status_code,flush=True)
         r.raise_for_status()
         with wave.open(io.BytesIO(r.content),'rb') as audio:
             if audio.getnframes()==0:raise ValueError('Empty audio')
