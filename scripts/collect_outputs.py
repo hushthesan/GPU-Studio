@@ -1,10 +1,22 @@
-﻿"""Download ComfyUI outputs via a separately secured loopback proxy, without credentials in URLs."""
-import argparse,json,pathlib,time,urllib.parse,urllib.request
+"""Download ComfyUI outputs via a separately secured loopback proxy, without credentials in URLs."""
+import argparse,base64,json,pathlib,time,urllib.parse,urllib.request
 
-def collect(base,out,opener=urllib.request.urlopen):
+def collect(base,out,opener=urllib.request.urlopen, password=None):
     u=urllib.parse.urlsplit(base)
-    if u.scheme!='http' or u.hostname not in ('127.0.0.1','localhost','::1') or u.username or u.password or u.path not in ('','/'):
-        raise ValueError('A secured loopback proxy is required')
+    local=u.scheme=='http' and u.hostname in ('127.0.0.1','localhost','::1')
+    remote=u.scheme=='https' and bool(u.hostname) and u.hostname.endswith('.salad.cloud') and len(password or '')>=32
+    if not (local or remote) or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
+        raise ValueError('An authenticated Salad endpoint or loopback proxy is required')
+    if remote:
+        token=base64.b64encode(('studio:'+password).encode()).decode()
+        raw_opener=opener
+        if opener is urllib.request.urlopen:
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+            raw_opener=urllib.request.build_opener(NoRedirect()).open
+        def opener(url, timeout):
+            req=urllib.request.Request(url,headers={'Authorization':'Basic '+token,'User-Agent':'Mozilla/5.0'})
+            return raw_opener(req,timeout=timeout)
     out.mkdir(parents=True,exist_ok=True)
     with opener(base.rstrip('/')+'/history',timeout=20) as r: history=json.load(r)
     count=0
@@ -27,9 +39,11 @@ def collect(base,out,opener=urllib.request.urlopen):
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--proxy',default='http://127.0.0.1:8189');ap.add_argument('--interval',type=int,default=20);args=ap.parse_args()
     if args.interval<5: raise SystemExit('Minimum interval is 5 seconds')
-    out=pathlib.Path(__file__).resolve().parent.parent/'outputs'
+    root=pathlib.Path(__file__).resolve().parent.parent;out=root/'outputs'
+    env=dict(x.split('=',1) for x in (root/'.env').read_text().splitlines() if '=' in x)
+    password=env.get('STUDIO_PASSWORD')
     while True:
-        try: print('New outputs:',collect(args.proxy,out),flush=True)
+        try: print('New outputs:',collect(args.proxy,out,password=password),flush=True)
         except Exception as e: print('Collection unavailable:',type(e).__name__,flush=True)
         time.sleep(args.interval)
 if __name__=='__main__':main()
