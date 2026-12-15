@@ -15,7 +15,9 @@ export class Guard {
     const url = new URL(req.url);
     if (req.method === 'POST' && url.pathname === '/arm') {
       const now=Date.now(), old=await this.state.storage.get('deadline');
-      if (old) return Response.json({error:'already armed; cannot extend deadline'}, {status:409});
+      const last=await this.state.storage.get('last');
+      if (old && (last?.state !== 'confirmed_stopped' || await this.state.storage.getAlarm())) return Response.json({error:'already armed; cannot extend deadline'}, {status:409});
+      await this.state.storage.put('last', null);
       const deadline=now+13*60*1000;
       await this.state.storage.put('deadline', deadline);
       await this.state.storage.setAlarm(deadline);
