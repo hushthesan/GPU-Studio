@@ -43,6 +43,8 @@ def restore(archive_path, destination):
                 raise ValueError('Snapshot database failed integrity check')
         finally:
             db.close()
-        if dest.exists():
-            dest.rmdir()
-        os.replace(stage, dest)
+        # The data directory can be a Docker VOLUME mount, so renaming it is unsafe.
+        # Copy only after validation and before the backend starts; on failure no
+        # ready marker is written and the partial directory remains fail-closed.
+        dest.mkdir(exist_ok=True)
+        shutil.copytree(stage, dest, dirs_exist_ok=True)
