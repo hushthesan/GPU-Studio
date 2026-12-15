@@ -1,5 +1,5 @@
 """Download ComfyUI outputs via a separately secured loopback proxy, without credentials in URLs."""
-import argparse,base64,json,pathlib,time,urllib.parse,urllib.request
+import argparse,base64,hashlib,json,os,pathlib,tempfile,time,urllib.parse,urllib.request
 
 def collect(base,out,opener=urllib.request.urlopen, password=None):
     u=urllib.parse.urlsplit(base)
@@ -20,20 +20,23 @@ def collect(base,out,opener=urllib.request.urlopen, password=None):
     out.mkdir(parents=True,exist_ok=True)
     with opener(base.rstrip('/')+'/history',timeout=20) as r: history=json.load(r)
     count=0
-    for job in history.values():
-        for node in job.get('outputs',{}).values():
+    for job_id,job in history.items():
+        for node_id,node in job.get('outputs',{}).items():
             for media in node.get('images',[]):
                 name=media.get('filename',''); sub=media.get('subfolder',''); typ=media.get('type','output')
                 if not name or pathlib.PurePosixPath(name).name!=name or pathlib.PureWindowsPath(name).name!=name or typ!='output': continue
                 query=urllib.parse.urlencode({'filename':name,'subfolder':sub,'type':typ})
-                target=out / name
+                identity=hashlib.sha256((str(job_id)+'\0'+str(node_id)+'\0'+sub+'\0'+name).encode()).hexdigest()
+                target=out / (identity[:16]+'_'+name)
                 if target.exists(): continue
                 with opener(base.rstrip('/')+'/view?'+query,timeout=120) as r:
                     blob=r.read()
+                fd,temp=tempfile.mkstemp(dir=out,prefix='.download-')
                 try:
-                    with target.open('xb') as f: f.write(blob)
-                    count+=1
-                except FileExistsError: pass
+                    with os.fdopen(fd,'wb') as f: f.write(blob);f.flush();os.fsync(f.fileno())
+                    if not target.exists():os.replace(temp,target);count+=1
+                finally:
+                    if os.path.exists(temp):os.unlink(temp)
     return count
 
 def main():
