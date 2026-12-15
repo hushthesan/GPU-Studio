@@ -1,7 +1,7 @@
 """Explicitly authorised GPU start; fails closed on missing group, alarm or protections."""
 import argparse,json,pathlib,subprocess,sys,time,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
-GPU_4090='ed563892-aacd-40f5-80b7-90c9be6c759b'
+GPU_3090='a5db5c50-cbcb-4596-ae80-6a0c8090d80f'
 GROUP='gpu-studio-poc'
 
 def load_env(): return dict(x.split('=',1) for x in (ROOT/'.env').read_text().splitlines() if '=' in x)
@@ -16,7 +16,7 @@ def verify_group(group):
     net=group.get('networking',{}); dns=net.get('dns','')
     if net.get('port')!=8080 or net.get('auth') is not False or not dns.endswith('.salad.cloud'): raise ValueError('Unexpected gateway configuration')
     resources=group.get('container',{}).get('resources',{})
-    if resources.get('gpu_classes')!=[GPU_4090]: raise ValueError('Incorrect GPU class')
+    if resources.get('gpu_classes')!=[GPU_3090]: raise ValueError('Incorrect GPU class')
     if group.get('current_state',{}).get('status')!='stopped': raise ValueError('Group must be stopped')
 
 def ready(status,now):
@@ -33,7 +33,7 @@ def main():
     arm=request(guard+'/arm',guard_h,'POST')
     if not arm.get('armed'):raise SystemExit('Remote watchdog not armed: no start.')
     status=request(guard+'/status',guard_h)
-    if not ready(status,int(time.time()*1000)):raise SystemExit('Remote alarm not verified: no start.')
+    if not isinstance(status.get('server_now'),int) or not ready(status,status['server_now']):raise SystemExit('Remote alarm not verified: no start.')
     watcher=subprocess.Popen([sys.executable,str(ROOT/'scripts'/'local_watchdog.py'),'--org','midas-voice','--project','default','--group',GROUP,'--seconds','780'],creationflags=getattr(subprocess,'CREATE_NEW_CONSOLE',0))
     time.sleep(1)
     if watcher.poll() is not None:raise SystemExit('Local watchdog failed: no start.')

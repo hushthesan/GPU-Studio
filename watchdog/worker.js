@@ -29,7 +29,7 @@ export class Guard {
       return Response.json({requested:true}, {status:202});
     }
     if (req.method === 'GET' && url.pathname === '/status') {
-      return Response.json({deadline:await this.state.storage.get('deadline'),alarm:await this.state.storage.getAlarm(),last:await this.state.storage.get('last')});
+      return Response.json({server_now:Date.now(),deadline:await this.state.storage.get('deadline'),alarm:await this.state.storage.getAlarm(),last:await this.state.storage.get('last')});
     }
     return new Response('Not found',{status:404});
   }
