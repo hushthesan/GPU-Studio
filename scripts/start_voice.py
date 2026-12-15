@@ -2,7 +2,7 @@
 import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GROUP = 'gpu-voice-final'
+GROUP = 'gpu-voice-manual'
 GPU = 'a5db5c50-cbcb-4596-ae80-6a0c8090d80f'
 IMAGE_PREFIX = 'ghcr.io/hushthesan/gpu-studio@sha256:'
 
@@ -31,6 +31,8 @@ def main():
     settings = request('https://api.cloudflare.com/client/v4/accounts/'+env['CLOUDFLARE_ACCOUNT_ID']+'/workers/scripts/gpu-studio-safety/settings', {'Authorization':'Bearer '+env['CLOUDFLARE_API_TOKEN']})
     bindings = settings.get('result',{}).get('bindings',[])
     if not any(b.get('name')=='SALAD_GROUP' and b.get('text')==GROUP for b in bindings): raise SystemExit('Remote guard targets a different group')
+    groups = request('https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers', sh).get('items', [])
+    if not groups or any(x.get('name') != GROUP and (x.get('autostart_policy') is not False or x.get('current_state', {}).get('status') != 'stopped') for x in groups): raise SystemExit('Another group is not safely stopped')
     group = request(salad, sh); validate(group, digest[7:])
     configured = group.get('container', {}).get('environment_variables', {})
     if configured.get('STUDIO_RESTORE_REQUIRED') != '1': raise SystemExit('Automatic restoration is not enabled')
@@ -41,6 +43,7 @@ def main():
     armed = False
     try:
         arm = request(guard+'/arm', gh, 'POST'); armed = bool(arm.get('armed'))
+        if arm.get('run_limit_ms') != 3600000: raise ValueError('Remote runtime limit is not 60 minutes')
         status = request(guard+'/status', gh); now = status.get('server_now'); alarm = status.get('alarm'); lease = status.get('lease') or {}
         if not armed or not isinstance(now,int) or not isinstance(alarm,int) or not now < alarm <= now+30000 or lease.get('stop_requested') is not False: raise ValueError('Remote alarm unavailable')
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)

@@ -1,5 +1,5 @@
-﻿// VoiceStudio safety: at most 60 minutes of preparation and 3 minutes for the remaining budget of this test.
-const PREP_MAX=60*60*1000, RUN_MAX=3*60*1000, POLL=10000, MAX_GAP=45000;
+﻿// VoiceStudio safety: at most 60 minutes of preparation and 60 minutes of billable runtime.
+const PREP_MAX=60*60*1000, RUN_MAX=60*60*1000, POLL=10000, MAX_GAP=45000;
 export function confirmedStopped(group) {
   const s=group?.current_state,c=s?.instance_status_counts;
   return s?.status==='stopped' && c && ['running_count','creating_count','allocating_count','stopping_count'].every(k=>Number.isInteger(c[k])&&c[k]===0);
@@ -42,6 +42,12 @@ export class Guard {
   try{
    if(!this.env.SALAD_API_KEY)throw Error('Missing key');endpoint=base(this.env);
    const before=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});if(!before.ok)throw Error('Status unavailable');const group=await before.json();
+   if(!lease.stop_requested){
+    const list=await fetch(`https://api.salad.com/api/public/organizations/${this.env.SALAD_ORG}/projects/${this.env.SALAD_PROJECT}/containers`,{headers,signal:AbortSignal.timeout(10000)});
+    if(!list.ok)throw Error('Group list unavailable');
+    const all=await list.json();
+    if(!Array.isArray(all.items)||!all.items.some(x=>x.name===this.env.SALAD_GROUP)||all.items.some(x=>x.name!==this.env.SALAD_GROUP&&(x.autostart_policy!==false||!confirmedStopped(x)))) lease.stop_requested=true;
+   }
    try{lease=evaluate(lease,group,Date.now());}catch(_){lease.stop_requested=true;}
    if(lease.stop_requested){
     if(!confirmedStopped(group))await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});

@@ -1,6 +1,6 @@
 ﻿"""Independent local safety monitor. Never starts a GPU; requests stop on uncertainty."""
 import argparse,json,pathlib,re,time,urllib.request
-PREP_MAX=3600; RUN_MAX=180; POLL=10; MAX_GAP=45
+PREP_MAX=3600; RUN_MAX=3600; POLL=10; MAX_GAP=45
 
 def update(lease,group,now):
     counts=group.get('current_state',{}).get('instance_status_counts',{})

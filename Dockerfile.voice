@@ -1,5 +1,20 @@
 FROM ghcr.io/debpalash/voicestudio@sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99
 RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
+
+# CosyVoice 3 is baked in at build time so it survives Salad's ephemeral
+# container storage: no download on first use, no persistent Salad volume
+# needed. OMNIVOICE_ENGINES_DIR moves ALL sidecar-engine installs (venv,
+# checkout, and CosyVoice's weights, which live inside its own checkout) out
+# of /app/omnivoice_data, which must stay empty for voice_restore.py's
+# fresh-directory check on every container start.
+ENV OMNIVOICE_ENGINES_DIR=/opt/omnivoice_engines
+COPY gateway/build_install_cosyvoice.py /opt/gpu-studio/build_install_cosyvoice.py
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    OMNIVOICE_DATA_DIR=/tmp/cosyvoice-build-data \
+    OMNIVOICE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+    python3 /opt/gpu-studio/build_install_cosyvoice.py \
+    && rm -rf /tmp/cosyvoice-build-data
+
 COPY gateway/voice_proxy.py gateway/voice_restore.py gateway/voice_prefetch.py /opt/gpu-studio/
 COPY gateway/voice_start.sh /opt/gpu-studio/voice_start.sh
 RUN sed -i 's/\r$//' /opt/gpu-studio/voice_start.sh && chmod 755 /opt/gpu-studio/voice_start.sh
