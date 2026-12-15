@@ -21,11 +21,21 @@ def post(path, timeout=15):
         return json.loads(r.read() or b'{}')
 
 def main():
-    if os.environ.get('OMNIVOICE_DATA_DIR', '').rstrip('/') in ('', '/app/omnivoice_data'):
+    data_dir = os.environ.get('OMNIVOICE_DATA_DIR', '').rstrip('/')
+    if data_dir in ('', '/app/omnivoice_data'):
         raise SystemExit('Refusing to run against the production data directory')
+    # The base image bakes HF_HOME=/app/omnivoice_data/huggingface as a
+    # persistent ENV. Booting the real backend to drive the install (even
+    # though CosyVoice's own weights go straight into its checkout via
+    # local_dir=, bypassing this cache entirely) still has huggingface_hub
+    # initialize its default cache dir as a side effect — at that real,
+    # baked-in path unless redirected here, stranding a "huggingface" folder
+    # in the volume that voice_restore.py's fresh-directory check then trips
+    # on. Keep it under the same throwaway root so one rm -rf covers both.
+    env = {**os.environ, 'HF_HOME': data_dir + '/huggingface', 'HF_HUB_CACHE': data_dir + '/huggingface/hub'}
     backend = subprocess.Popen(
         [sys.executable, 'backend/docker_entrypoint.py', '--host', HOST, '--port', PORT],
-        cwd='/app', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        cwd='/app', env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     try:
         deadline = time.monotonic() + READY_DEADLINE
@@ -56,6 +66,9 @@ def main():
                 last_log_len = len(log)
             if status.get('installed'):
                 print('CosyVoice install confirmed by the app:', json.dumps(status), flush=True)
+                stray = os.listdir('/app/omnivoice_data') if os.path.isdir('/app/omnivoice_data') else []
+                if stray:
+                    raise SystemExit('Production data directory is not empty after install: ' + repr(stray))
                 return
             if job and job.get('state') not in ('running', None):
                 raise SystemExit('Install job ended without success: ' + json.dumps(status))
