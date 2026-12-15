@@ -1,4 +1,4 @@
-﻿"""Explicitly authorised GPU start; fails closed on missing group, alarm or protections."""
+"""Explicitly authorised GPU start; fails closed on missing group, alarm or protections."""
 import argparse,json,pathlib,subprocess,sys,time,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 GPU_4090='ed563892-aacd-40f5-80b7-90c9be6c759b'
@@ -11,7 +11,10 @@ def request(url,headers,method='GET'):
         data=r.read();return json.loads(data) if data else {}
 def verify_group(group):
     if group.get('name')!=GROUP or group.get('priority')!='high' or group.get('replicas')!=1: raise ValueError('Group policy incorrect')
-    if group.get('autostart_policy') is not False: raise ValueError('Autostart must be disabled')
+    if group.get('autostart_policy') is not False or group.get('scheduled-scaling-enabled') is True: raise ValueError('Automatic start or scaling must be disabled')
+    if group.get('container',{}).get('image')!='ghcr.io/hushthesan/gpu-studio:trial': raise ValueError('Incorrect image')
+    net=group.get('networking',{}); dns=net.get('dns','')
+    if net.get('port')!=8080 or net.get('auth') is not False or not dns.endswith('.salad.cloud'): raise ValueError('Unexpected gateway configuration')
     resources=group.get('container',{}).get('resources',{})
     if resources.get('gpu_classes')!=[GPU_4090]: raise ValueError('Incorrect GPU class')
     if group.get('current_state',{}).get('status')!='stopped': raise ValueError('Group must be stopped')
@@ -25,7 +28,8 @@ def main():
     if not args.authorized_paid_test:raise SystemExit('Start is disabled without explicit paid test authorization.')
     d=load_env();base='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/'+GROUP
     guard='https://gpu-studio-safety.'+d['GPU_WORKERS_SUBDOMAIN']+'.workers.dev';salad_h={'Salad-Api-Key':d['SALAD_API_KEY']};guard_h={'Authorization':'Bearer '+d['GUARD_TOKEN']}
-    verify_group(request(base,salad_h))
+    group=request(base,salad_h);verify_group(group)
+    proxy_url='https://'+group['networking']['dns']
     arm=request(guard+'/arm',guard_h,'POST')
     if not arm.get('armed'):raise SystemExit('Remote watchdog not armed: no start.')
     status=request(guard+'/status',guard_h)
@@ -33,7 +37,10 @@ def main():
     watcher=subprocess.Popen([sys.executable,str(ROOT/'scripts'/'local_watchdog.py'),'--org','midas-voice','--project','default','--group',GROUP,'--seconds','780'],creationflags=getattr(subprocess,'CREATE_NEW_CONSOLE',0))
     time.sleep(1)
     if watcher.poll() is not None:raise SystemExit('Local watchdog failed: no start.')
-    try: request(base+'/start',salad_h,'POST');print('Start accepted; local and remote watchdogs armed.')
+    try:
+        request(base+'/start',salad_h,'POST')
+        subprocess.Popen([sys.executable,str(ROOT/'scripts'/'collect_outputs.py'),'--proxy',proxy_url],creationflags=getattr(subprocess,'CREATE_NEW_CONSOLE',0))
+        print('Start accepted; watchdogs and local output collection running. Open:',proxy_url)
     except Exception:
         try: request(base+'/stop',salad_h,'POST')
         except Exception: pass

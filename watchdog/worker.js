@@ -37,11 +37,15 @@ export class Guard {
       const headers={'Salad-Api-Key':this.env.SALAD_API_KEY};
       if (!this.env.SALAD_API_KEY) throw Error('Missing credentials');
       const endpoint=base(this.env);
-      const stop=await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
-      if (!stop.ok) throw Error('Stop request failed');
-      const check=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});
-      if (!check.ok) throw Error('Status request failed');
-      if (confirmedStopped(await check.json())) state='confirmed_stopped';
+      const before=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});
+      if (!before.ok) throw Error('Status request failed');
+      if (confirmedStopped(await before.json())) state='confirmed_stopped';
+      else {
+        await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
+        const check=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});
+        if (!check.ok) throw Error('Status request failed');
+        if (confirmedStopped(await check.json())) state='confirmed_stopped';
+      }
     } catch (_) { state='unconfirmed'; }
     await this.state.storage.put('last',{state,at:Date.now()});
     // Keep retrying until positively confirmed; alarms and platform availability remain best effort.
