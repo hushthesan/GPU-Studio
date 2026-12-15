@@ -17,7 +17,7 @@ def validate(group, digest):
     if group.get('name') != GROUP or group.get('priority') != 'high' or group.get('replicas') != 1 or group.get('autostart_policy') is not False: raise ValueError('Unsafe group configuration')
     if c.get('image') != IMAGE_PREFIX + digest or c.get('resources', {}).get('gpu_classes') != [GPU]: raise ValueError('Unexpected image or GPU')
     if network.get('port') != 3900 or network.get('auth') is not False or not network.get('dns', '').endswith('.salad.cloud'): raise ValueError('Unexpected gateway')
-    if state.get('status') != 'stopped' or any(counts.get(k) != 0 for k in ('allocating_count','creating_count','running_count','stopping_count')): raise ValueError('Group not fully stopped')
+    if group.get('pending_change') is not False or state.get('status') != 'stopped' or any(counts.get(k) != 0 for k in ('allocating_count','creating_count','running_count','stopping_count')): raise ValueError('Group not fully stopped or update pending')
 
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--authorized', action='store_true'); args = parser.parse_args()

@@ -5,7 +5,7 @@ s=importlib.util.spec_from_file_location('voice_gate',p); m=importlib.util.modul
 class Gate(unittest.TestCase):
  def test_rejects_unsafe_groups(self):
   digest='a'*64
-  group={'name':m.GROUP,'priority':'high','replicas':1,'autostart_policy':False,'container':{'image':m.IMAGE_PREFIX+digest,'resources':{'gpu_classes':[m.GPU]}},'networking':{'port':3900,'auth':False,'dns':'test.salad.cloud'},'current_state':{'status':'stopped','instance_status_counts':dict.fromkeys(('allocating_count','creating_count','running_count','stopping_count'),0)}}
+  group={'name':m.GROUP,'priority':'high','replicas':1,'autostart_policy':False,'pending_change':False,'container':{'image':m.IMAGE_PREFIX+digest,'resources':{'gpu_classes':[m.GPU]}},'networking':{'port':3900,'auth':False,'dns':'test.salad.cloud'},'current_state':{'status':'stopped','instance_status_counts':dict.fromkeys(('allocating_count','creating_count','running_count','stopping_count'),0)}}
   m.validate(group,digest)
   group['replicas']=2
   with self.assertRaises(ValueError):m.validate(group,digest)
@@ -13,5 +13,7 @@ class Gate(unittest.TestCase):
   with self.assertRaises(ValueError):m.validate(group,digest)
   group['current_state']['instance_status_counts']['running_count']=0
   with self.assertRaises(ValueError):m.validate(group,'b'*64)
+  group['pending_change']=True
+  with self.assertRaises(ValueError):m.validate(group,digest)
 
 if __name__ == '__main__':unittest.main()
