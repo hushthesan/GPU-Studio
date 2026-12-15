@@ -1,4 +1,5 @@
 import base64, importlib.util, os, pathlib, sqlite3, tarfile, tempfile, unittest
+import socket
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -51,6 +52,17 @@ class VoiceGateway(unittest.IsolatedAsyncioTestCase):
     async def test_websocket(self):
         ws = await self.client.ws_connect('/ws', headers=self.auth)
         await ws.send_str('hello'); self.assertEqual((await ws.receive(timeout=5)).data, 'hello'); await ws.close()
+
+class IPv6(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(socket.has_ipv6, 'IPv6 unavailable')
+    async def test_ipv6_auth_boundary(self):
+        os.environ['STUDIO_PASSWORD']='s'*40
+        server=TestServer(proxy.create_app(),host='::1');client=TestClient(server)
+        try:
+            await client.start_server()
+            self.assertEqual((await client.get('/')).status,401)
+        finally:
+            await client.close();os.environ.pop('STUDIO_PASSWORD',None)
 
 class Snapshot(unittest.TestCase):
     def test_consistent_database_and_exclusions(self):
