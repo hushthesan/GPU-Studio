@@ -104,4 +104,4 @@ def create_app():
     return app
 
 if __name__ == '__main__':
-    web.run_app(create_app(), host='0.0.0.0', port=3900, access_log=None)
+    web.run_app(create_app(), host='::', port=3900, access_log=None)

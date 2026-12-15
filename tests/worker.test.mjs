@@ -8,6 +8,7 @@ let lease=evaluate(initial,group(1),11000);assert.equal(lease.charged_ms,10000);
 lease=evaluate(lease,group(0),21000);assert.equal(lease.charged_ms,20000);
 assert.throws(()=>evaluate(initial,group(0),50000));
 assert.equal(evaluate({...initial,charged_ms:719000},group(1),11000).stop_requested,true);
+assert.equal(evaluate({...initial,charged_ms:359000},group(1),11000).stop_requested,true);
 assert.equal(evaluate({...initial,created:-3600000},group(0),11000).stop_requested,true);
 assert.equal(confirmedStopped(group(0,'stopped')),true);assert.equal(confirmedStopped(group(1,'stopped')),false);
 const data=new Map();let alarm=0;const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),setAlarm:async v=>{alarm=v},getAlarm:async()=>alarm};
