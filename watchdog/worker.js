@@ -1,63 +1,59 @@
-// PoC safety guard. No endpoint starts a GPU. Validate against a mock before deployment.
+﻿// VoiceStudio safety: at most 60 minutes of preparation and 12 minutes conservatively estimated running time.
+const PREP_MAX=60*60*1000, RUN_MAX=12*60*1000, POLL=10000, MAX_GAP=45000;
 export function confirmedStopped(group) {
-  const s = group?.current_state, c = s?.instance_status_counts;
-  return s?.status === 'stopped' && c &&
-    ['running_count','creating_count','allocating_count','stopping_count'].every(k => Number.isInteger(c[k]) && c[k] === 0);
+  const s=group?.current_state,c=s?.instance_status_counts;
+  return s?.status==='stopped' && c && ['running_count','creating_count','allocating_count','stopping_count'].every(k=>Number.isInteger(c[k])&&c[k]===0);
 }
 function base(env) {
-  for (const k of ['SALAD_ORG','SALAD_PROJECT','SALAD_GROUP'])
-    if (!/^[a-z][a-z0-9-]{1,62}$/.test(env[k] || '')) throw Error('Invalid configured resource');
+  for(const k of ['SALAD_ORG','SALAD_PROJECT','SALAD_GROUP']) if(!/^[a-z][a-z0-9-]{1,62}$/.test(env[k]||'')) throw Error('Invalid resource');
   return `https://api.salad.com/api/public/organizations/${env.SALAD_ORG}/projects/${env.SALAD_PROJECT}/containers/${env.SALAD_GROUP}`;
 }
-export class Guard {
-  constructor(state, env) { this.state=state; this.env=env; }
-  async fetch(req) {
-    const url = new URL(req.url);
-    if (req.method === 'POST' && url.pathname === '/arm') {
-      const now=Date.now(), old=await this.state.storage.get('deadline');
-      const last=await this.state.storage.get('last');
-      if (old && (last?.state !== 'confirmed_stopped' || await this.state.storage.getAlarm())) return Response.json({error:'already armed; cannot extend deadline'}, {status:409});
-      await this.state.storage.put('last', null);
-      const deadline=now+13*60*1000;
-      await this.state.storage.put('deadline', deadline);
-      await this.state.storage.setAlarm(deadline);
-      return Response.json({armed:true,deadline});
-    }
-    if (req.method === 'POST' && url.pathname === '/stop') {
-      await this.state.storage.put('deadline', Date.now());
-      await this.state.storage.setAlarm(Date.now()+1000);
-      return Response.json({requested:true}, {status:202});
-    }
-    if (req.method === 'GET' && url.pathname === '/status') {
-      return Response.json({server_now:Date.now(),deadline:await this.state.storage.get('deadline'),alarm:await this.state.storage.getAlarm(),last:await this.state.storage.get('last')});
-    }
-    return new Response('Not found',{status:404});
-  }
-  async alarm() {
-    let state='unconfirmed';
-    try {
-      const headers={'Salad-Api-Key':this.env.SALAD_API_KEY};
-      if (!this.env.SALAD_API_KEY) throw Error('Missing credentials');
-      const endpoint=base(this.env);
-      const before=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});
-      if (!before.ok) throw Error('Status request failed');
-      if (confirmedStopped(await before.json())) state='confirmed_stopped';
-      else {
-        await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
-        const check=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});
-        if (!check.ok) throw Error('Status request failed');
-        if (confirmedStopped(await check.json())) state='confirmed_stopped';
-      }
-    } catch (_) { state='unconfirmed'; }
-    await this.state.storage.put('last',{state,at:Date.now()});
-    // Keep retrying until positively confirmed; alarms and platform availability remain best effort.
-    if (state !== 'confirmed_stopped') await this.state.storage.setAlarm(Date.now()+20000);
-  }
+export function evaluate(lease, group, now) {
+  const c=group?.current_state?.instance_status_counts;
+  if(!c || !['running_count','creating_count','allocating_count','stopping_count'].every(k=>Number.isInteger(c[k])&&c[k]>=0)) throw Error('Invalid status');
+  const elapsed=now-lease.last_poll;
+  if(elapsed<0||elapsed>MAX_GAP) throw Error('Monitoring gap');
+  const isRunning=c.running_count>0;
+  const charged=lease.charged_ms+((lease.was_running||isRunning)?elapsed:0);
+  return {...lease,charged_ms:charged,was_running:isRunning,last_poll:now,stop_requested:lease.stop_requested||now>=lease.created+PREP_MAX||charged>=RUN_MAX};
 }
-export default {
-  async fetch(req, env) {
-    const token=env.GUARD_TOKEN;
-    if (!token || req.headers.get('Authorization') !== `Bearer ${token}`) return new Response('Unauthorized',{status:401});
-    return env.GUARD.get(env.GUARD.idFromName('single-test')).fetch(req);
+export class Guard {
+ constructor(state,env){this.state=state;this.env=env;}
+ async fetch(req){
+  const url=new URL(req.url),storage=this.state.storage;
+  if(req.method==='POST'&&url.pathname==='/arm'){
+   const previous=await storage.get('lease'),last=await storage.get('last');
+   if(previous && (last?.state!=='confirmed_stopped'||await storage.getAlarm())) return Response.json({error:'active protection'}, {status:409});
+   const now=Date.now(),lease={created:now,last_poll:now,charged_ms:0,was_running:false,stop_requested:false};
+   await storage.put('lease',lease);await storage.put('last',null);await storage.setAlarm(now+POLL);
+   return Response.json({armed:true,prep_deadline:now+PREP_MAX,run_limit_ms:RUN_MAX});
   }
-};
+  if(req.method==='POST'&&url.pathname==='/stop'){
+   const lease=await storage.get('lease');if(!lease)return Response.json({error:'no lease'}, {status:409});
+   lease.stop_requested=true;await storage.put('lease',lease);await storage.setAlarm(Date.now()+1000);
+   return Response.json({requested:true},{status:202});
+  }
+  if(req.method==='GET'&&url.pathname==='/status')return Response.json({server_now:Date.now(),lease:await storage.get('lease'),alarm:await storage.getAlarm(),last:await storage.get('last')});
+  return new Response('Not found',{status:404});
+ }
+ async alarm(){
+  const storage=this.state.storage;let lease=await storage.get('lease');if(!lease)return;
+  const headers={'Salad-Api-Key':this.env.SALAD_API_KEY};let endpoint;
+  try{
+   if(!this.env.SALAD_API_KEY)throw Error('Missing key');endpoint=base(this.env);
+   const before=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});if(!before.ok)throw Error('Status unavailable');const group=await before.json();
+   try{lease=evaluate(lease,group,Date.now());}catch(_){lease.stop_requested=true;}
+   if(lease.stop_requested){
+    if(!confirmedStopped(group))await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
+    const check=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});if(!check.ok)throw Error('Status unavailable');
+    if(confirmedStopped(await check.json())){await storage.put('lease',lease);await storage.put('last',{state:'confirmed_stopped',at:Date.now(),charged_ms:lease.charged_ms});return;}
+   }
+  }catch(_){
+   lease.stop_requested=true;
+   try{endpoint=endpoint||base(this.env);await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});}catch(_){}
+  }
+  await storage.put('lease',lease);await storage.put('last',{state:lease.stop_requested?'stopping':'monitoring',at:Date.now(),charged_ms:lease.charged_ms});
+  await storage.setAlarm(Date.now()+POLL);
+ }
+}
+export default {async fetch(req,env){const token=env.GUARD_TOKEN;if(!token||req.headers.get('Authorization')!==`Bearer ${token}`)return new Response('Unauthorized',{status:401});return env.GUARD.get(env.GUARD.idFromName('single-test')).fetch(req);}};

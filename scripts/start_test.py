@@ -24,6 +24,7 @@ def ready(status,now):
     return isinstance(deadline,int) and alarm==deadline and now+60000<deadline<=now+14*60000
 
 def main():
+    raise SystemExit('Ancien lanceur ComfyUI d?sactiv? : migration VoiceStudio non valid?e.')
     parser=argparse.ArgumentParser();parser.add_argument('--authorized-paid-test',action='store_true');args=parser.parse_args()
     if not args.authorized_paid_test:raise SystemExit('Start is disabled without explicit paid test authorization.')
     d=load_env();base='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/'+GROUP

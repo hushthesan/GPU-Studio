@@ -1,0 +1,13 @@
+﻿# GPU-Studio — bascule VoiceStudio / OmniVoice
+
+Image officielle GHCR `ghcr.io/debpalash/voicestudio:stable` vérifiée publiquement et épinglée au digest `sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99` : Linux amd64, port 3900, 5 988 422 659 octets compressés. Compatible avec la taille maximale Salad sur le papier ; exécution GPU, modèle, interface et authentification pas encore vérifiés. Pas de GPU lancé depuis la bascule.
+
+Le groupe Salad est arrêté ; une modification de son image et du port, avec authentification de passerelle activée et autostart désactivé, est en cours de préparation. Ne pas démarrer tant que le changement n'est pas confirmé et tant que l'authentification WebSocket et la persistance des données n'ont pas été validées. L'ancien lanceur ComfyUI est volontairement désactivé.
+
+Le Worker déployé suit une échéance maximale de 60 minutes à compter de l'armement et une estimation conservatrice séparée du temps d'exécution facturable, avec arrêt demandé à 12 minutes. Toutes les 10 secondes il consulte Salad ; s'il manque une réponse, une donnée ou si le délai de surveillance est excessif, il demande l'arrêt puis réessaie jusqu'à confirmation. Le moniteur local indépendant applique la même politique. En cas de panne du PC, seule la garde distante reste ; en cas de panne simultanée, d'API indisponible ou de retard de facturation, ni le délai ni le budget de 1 $ ne sont garantis. Les 60 minutes désignent le délai global de préparation depuis l'armement, pas 60 minutes supplémentaires en plus d'une durée payante.
+
+Les dossiers locaux privés voice-data/references, voice-data/configurations et voice-data/productions sont préparés et exclus de Git. Ils sont vides ; aucun mécanisme de synchronisation des données VoiceStudio n'a encore été vérifié. Les fichiers enregistrés uniquement sur un conteneur Salad peuvent être perdus à sa réallocation ; ne pas les considérer comme sauvegardés sur le PC.
+
+Ancien test : un décalage d'horloge a empêché un premier démarrage ; corrigé. Le second a téléchargé l'image ComfyUI sans atteindre l'état running dans le délai de sécurité. L'application ne s'est pas lancée, aucune image n'a été produite ; les compteurs Salad ont ensuite confirmé zéro instance. La réponse vide à l'arrêt direct a généré JSONDecodeError dans le script, mais l'arrêt a été confirmé indépendamment. Les journaux ne démontrent pas un défaut VoiceStudio ni un échec de génération OmniVoice.
+
+Tests gratuits : Worker simulé (délais, temps facturable, perte d'état et arrêt), test réel d'armement et d'arrêt d'un groupe déjà arrêté, surveillance locale simulée, accès public au manifeste GHCR. Aucun nouveau test payant autorisé par cette étape.

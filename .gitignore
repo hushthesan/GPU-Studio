@@ -10,3 +10,5 @@ salad-cloud-docs/
 comfyui-api/
 __pycache__/
 *.pyc
+voicestudio-source/
+voice-data/
