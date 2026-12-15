@@ -1,4 +1,4 @@
-﻿// PoC safety guard. No endpoint starts a GPU. Validate against a mock before deployment.
+// PoC safety guard. No endpoint starts a GPU. Validate against a mock before deployment.
 export function confirmedStopped(group) {
   const s = group?.current_state, c = s?.instance_status_counts;
   return s?.status === 'stopped' && c &&
@@ -27,7 +27,7 @@ export class Guard {
       return Response.json({requested:true}, {status:202});
     }
     if (req.method === 'GET' && url.pathname === '/status') {
-      return Response.json({deadline:await this.state.storage.get('deadline'),last:await this.state.storage.get('last')});
+      return Response.json({deadline:await this.state.storage.get('deadline'),alarm:await this.state.storage.getAlarm(),last:await this.state.storage.get('last')});
     }
     return new Response('Not found',{status:404});
   }

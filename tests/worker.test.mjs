@@ -1,11 +1,11 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import {Guard, confirmedStopped} from '../watchdog/worker.js';
 const counts={running_count:0,creating_count:0,allocating_count:0,stopping_count:0};
 assert.equal(confirmedStopped({current_state:{status:'stopped',instance_status_counts:counts}}),true);
 assert.equal(confirmedStopped({current_state:{status:'stopped',instance_status_counts:{...counts,running_count:1}}}),false);
 assert.equal(Boolean(confirmedStopped({current_state:{status:'stopped'}})),false);
 const data=new Map(); let alarm=0;
-const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),setAlarm:async v=>{alarm=v}};
+const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),setAlarm:async v=>{alarm=v},getAlarm:async()=>alarm};
 const g=new Guard({storage},{SALAD_ORG:'org',SALAD_PROJECT:'project',SALAD_GROUP:'group',SALAD_API_KEY:'secret'});
 assert.equal((await g.fetch(new Request('https://unit/arm',{method:'POST'}))).status,200);
 assert.ok(alarm>Date.now()); assert.equal((await g.fetch(new Request('https://unit/arm',{method:'POST'}))).status,409);
