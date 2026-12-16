@@ -24,8 +24,21 @@ def main():
     p=pathlib.Path(__file__).resolve().parent.parent/'.env';token=dict(x.split('=',1) for x in p.read_text().splitlines() if '=' in x)['SALAD_API_KEY']
     base=f'https://api.salad.com/api/public/organizations/{a.org}/projects/{a.project}/containers/{a.group}';start=time.monotonic();lease={'created':start,'last':start,'charged':0,'running':False};stop=False
     while True:
+        # A single flaky poll of Salad's API (network blip, brief rate limit)
+        # must not fail-closed the whole session: retry a few times, within
+        # one POLL tick, before treating it as real monitoring loss. The
+        # MAX_GAP check inside update() is untouched and still fails closed
+        # if our own loop is genuinely stalled.
+        group=None;last_exc=None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base,headers={'Salad-Api-Key':token}),timeout=10) as r:group=json.load(r)
+                break
+            except Exception as e:
+                last_exc=e
+                if attempt<2:time.sleep(2)
         try:
-            with urllib.request.urlopen(urllib.request.Request(base,headers={'Salad-Api-Key':token}),timeout=10) as r:group=json.load(r)
+            if group is None:raise last_exc
             if not stop: stop=update(lease,group,time.monotonic())
             c=group.get('current_state',{}).get('instance_status_counts',{})
             if stop and group.get('current_state',{}).get('status')=='stopped' and all(c.get(k)==0 for k in ('running_count','creating_count','allocating_count','stopping_count')): print('Stopped confirmed',flush=True);return

@@ -49,7 +49,8 @@ def main():
   result=driver.execute_async_script("""const key=arguments[0], done=arguments[arguments.length-1];fetch('/api/auth/session',{method:'POST',credentials:'include',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json','X-VoiceStudio-CSRF':'1'},body:JSON.stringify({transport:'cookie'})}).then(r=>done(r.status)).catch(()=>done(0));""",env['OMNIVOICE_API_KEY'])
   if result not in (200, 204):raise RuntimeError('Native authentication failed (HTTP '+str(result)+')')
   driver.refresh()
-  collector=subprocess.Popen([sys.executable,str(ROOT/'scripts'/'collect_voice.py'),'--watch','--interval','120'],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  collector_log=open(ROOT/'voice-data'/'collector.log','a',buffering=1,encoding='utf-8')
+  collector=subprocess.Popen([sys.executable,str(ROOT/'scripts'/'collect_voice.py'),'--watch','--interval','60'],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stdout=collector_log,stderr=collector_log)
   print('PRÊT : interface ouverte, authentification native active.',flush=True)
   group='https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers/gpu-voice-manual'
   while True:

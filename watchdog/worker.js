@@ -17,6 +17,19 @@ export function evaluate(lease, group, now) {
   const charged=lease.charged_ms+((lease.was_running||isRunning)?elapsed:0);
   return {...lease,charged_ms:charged,was_running:isRunning,last_poll:now,stop_requested:lease.stop_requested||now>=lease.created+PREP_MAX||charged>=RUN_MAX};
 }
+// A single flaky poll of Salad's API (network blip, brief rate limit) must
+// not fail-closed the whole session: retry a couple of times, comfortably
+// inside one POLL tick, before letting the caller treat it as real
+// monitoring loss. PREP_MAX/RUN_MAX/MAX_GAP enforcement is untouched.
+async function fetchRetry(url,opts,tries=3){
+ let lastErr;
+ for(let i=0;i<tries;i++){
+  try{const r=await fetch(url,opts);if(r.ok)return r;lastErr=new Error('HTTP '+r.status);}
+  catch(e){lastErr=e;}
+  if(i<tries-1)await new Promise(res=>setTimeout(res,1500));
+ }
+ throw lastErr;
+}
 export class Guard {
  constructor(state,env){this.state=state;this.env=env;}
  async fetch(req){
@@ -41,22 +54,21 @@ export class Guard {
   const headers={'Salad-Api-Key':this.env.SALAD_API_KEY};let endpoint;
   try{
    if(!this.env.SALAD_API_KEY)throw Error('Missing key');endpoint=base(this.env);
-   const before=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});if(!before.ok)throw Error('Status unavailable');const group=await before.json();
+   const before=await fetchRetry(endpoint,{headers,signal:AbortSignal.timeout(10000)});const group=await before.json();
    if(!lease.stop_requested){
-    const list=await fetch(`https://api.salad.com/api/public/organizations/${this.env.SALAD_ORG}/projects/${this.env.SALAD_PROJECT}/containers`,{headers,signal:AbortSignal.timeout(10000)});
-    if(!list.ok)throw Error('Group list unavailable');
+    const list=await fetchRetry(`https://api.salad.com/api/public/organizations/${this.env.SALAD_ORG}/projects/${this.env.SALAD_PROJECT}/containers`,{headers,signal:AbortSignal.timeout(10000)});
     const all=await list.json();
     if(!Array.isArray(all.items)||!all.items.some(x=>x.name===this.env.SALAD_GROUP)||all.items.some(x=>x.name!==this.env.SALAD_GROUP&&(x.autostart_policy!==false||!confirmedStopped(x)))) lease.stop_requested=true;
    }
    try{lease=evaluate(lease,group,Date.now());}catch(_){lease.stop_requested=true;}
    if(lease.stop_requested){
-    if(!confirmedStopped(group))await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
-    const check=await fetch(endpoint,{headers,signal:AbortSignal.timeout(10000)});if(!check.ok)throw Error('Status unavailable');
+    if(!confirmedStopped(group))await fetchRetry(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});
+    const check=await fetchRetry(endpoint,{headers,signal:AbortSignal.timeout(10000)});
     if(confirmedStopped(await check.json())){await storage.put('lease',lease);await storage.put('last',{state:'confirmed_stopped',at:Date.now(),charged_ms:lease.charged_ms});return;}
    }
   }catch(_){
    lease.stop_requested=true;
-   try{endpoint=endpoint||base(this.env);await fetch(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});}catch(_){}
+   try{endpoint=endpoint||base(this.env);await fetchRetry(endpoint+'/stop',{method:'POST',headers,signal:AbortSignal.timeout(10000)});}catch(_){}
   }
   await storage.put('lease',lease);await storage.put('last',{state:lease.stop_requested?'stopping':'monitoring',at:Date.now(),charged_ms:lease.charged_ms});
   await storage.setAlarm(Date.now()+POLL);
