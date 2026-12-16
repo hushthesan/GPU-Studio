@@ -17,4 +17,44 @@ assert.equal((await g.fetch(new Request('https://test/arm',{method:'POST'}))).st
 assert.equal((await g.fetch(new Request('https://test/arm',{method:'POST'}))).status,409);
 globalThis.fetch=async url=>Response.json(url.endsWith('/containers')?{items:[{...group(0),name:'group'}]}:group(0));await g.alarm();assert.equal(data.get('last').state,'monitoring');
 globalThis.fetch=async()=>{throw Error('network')};await g.alarm();assert.equal(data.get('last').state,'stopping');assert.ok(alarm>Date.now());
-console.log('Worker simulations OK: 60 min, paid time, transitions, missing data, interruption, stop and rearm protections');
+
+// Two independent studios (Voice/Video), each its own Guard Durable Object with
+// its own storage, race to arm at the same time. Each guard only learns about
+// the other group through Salad's own /containers list (polled once per alarm
+// tick) — there is no direct coordination between the two DOs. This checks
+// that once both groups are actually running, BOTH guards converge on
+// stop_requested after their next tick, so no pair of studios can stay up
+// together beyond one POLL interval, however the two /arm calls interleaved.
+{
+ const voiceData=new Map();let voiceAlarm=0;
+ const voiceStorage={get:async k=>voiceData.get(k),put:async(k,v)=>voiceData.set(k,v),setAlarm:async v=>{voiceAlarm=v},getAlarm:async()=>voiceAlarm};
+ const videoData=new Map();let videoAlarm=0;
+ const videoStorage={get:async k=>videoData.get(k),put:async(k,v)=>videoData.set(k,v),setAlarm:async v=>{videoAlarm=v},getAlarm:async()=>videoAlarm};
+ const voiceGuard=new Guard({storage:voiceStorage},{SALAD_ORG:'org',SALAD_PROJECT:'project',SALAD_GROUP:'gpu-voice-manual',SALAD_API_KEY:'secret'});
+ const videoGuard=new Guard({storage:videoStorage},{SALAD_ORG:'org',SALAD_PROJECT:'project',SALAD_GROUP:'gpu-video-manual',SALAD_API_KEY:'secret'});
+ // Both /arm within the same instant: nothing prevents this at the DO layer
+ // (each has an empty lease history), so both succeed — exactly the race the
+ // test is meant to cover.
+ const [armVoice,armVideo]=await Promise.all([
+  voiceGuard.fetch(new Request('https://test/arm',{method:'POST'})),
+  videoGuard.fetch(new Request('https://test/arm',{method:'POST'})),
+ ]);
+ assert.equal(armVoice.status,200);assert.equal(armVideo.status,200);
+ // Both Salad groups actually came up — this is the real-world state once
+ // each studio's own start script has told Salad to start its container.
+ const bothRunning=(name)=>({...group(1),name});
+ const containersList={items:[bothRunning('gpu-voice-manual'),bothRunning('gpu-video-manual')]};
+ let stopCalls=0;
+ globalThis.fetch=async url=>{
+  if(url.endsWith('/containers'))return Response.json(containersList);
+  if(url.endsWith('/stop')){stopCalls++;return Response.json({});}
+  return Response.json(group(1));
+ };
+ await voiceGuard.alarm();
+ await videoGuard.alarm();
+ assert.equal(voiceData.get('lease').stop_requested,true,'voice guard must self-stop when another group is running');
+ assert.equal(videoData.get('lease').stop_requested,true,'video guard must self-stop when another group is running');
+ assert.ok(stopCalls>=2,'each guard must have issued its own stop request');
+}
+
+console.log('Worker simulations OK: 60 min, paid time, transitions, missing data, interruption, stop and rearm protections, Voice/Video mutual exclusion under a simultaneous arm race');
