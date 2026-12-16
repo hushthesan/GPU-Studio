@@ -1,0 +1,50 @@
+# VideoStudio: Wan2.2-Animate-14B motion transfer on a single RTX 3090, via ComfyUI.
+# Base image is the prebuilt, maintained ComfyUI image from the comfyui-api project
+# (MIT; already vendored as a reference under comfyui-api/) — reused as-is, not rebuilt
+# from scratch, same way VoiceStudio reuses ghcr.io/debpalash/voicestudio.
+FROM ghcr.io/saladtechnologies/comfyui-api:comfy0.35.0-torch2.13.0-cuda13.0-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+WORKDIR /opt/ComfyUI
+
+RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
+
+# Motion-transfer specific custom nodes:
+#  - ComfyUI-GGUF: loads the quantized Wan2.2-Animate GGUF UNET (keeps the image
+#    under SaladCloud's 35GB compressed cap; see weight choice below).
+#  - comfyui_controlnet_aux: DWPose preprocessing of the user's reference video.
+#  - ComfyUI-VideoHelperSuite: load the reference video / save the vertical output
+#    clip (ComfyUI core's own video nodes target image sequences, not mp4 I/O).
+RUN git clone --depth 1 https://github.com/city96/ComfyUI-GGUF.git custom_nodes/ComfyUI-GGUF \
+    && git clone --depth 1 https://github.com/Fannovel16/comfyui_controlnet_aux.git custom_nodes/comfyui_controlnet_aux \
+    && git clone --depth 1 https://github.com/kosinkadink/ComfyUI-VideoHelperSuite.git custom_nodes/ComfyUI-VideoHelperSuite \
+    && for d in ComfyUI-GGUF comfyui_controlnet_aux ComfyUI-VideoHelperSuite; do \
+         [ -f custom_nodes/$d/requirements.txt ] && uv pip install --system --no-cache-dir -c /opt/pytorch-constraints.txt -r custom_nodes/$d/requirements.txt || true; \
+       done
+
+# Bake Wan2.2-Animate-14B's weights in at build time so no download happens during
+# a billed GPU session. GGUF Q5_K_S is the default: it keeps the baked model near
+# ~14-16GB, leaving headroom under the 35GB compressed image cap (base image is
+# ~3-4GB compressed) once the UMT5 text encoder and VAE are added. Pass
+# WAN_ANIMATE_FILE=Wan2.2-Animate-14B-Q8_0.gguf (or an fp8-scaled safetensors URL)
+# at build time if a measured build comes in with enough budget for higher quality.
+ARG WAN_ANIMATE_REPO=QuantStack/Wan2.2-Animate-14B-GGUF
+ARG WAN_ANIMATE_FILE=Wan2.2-Animate-14B-Q5_K_S.gguf
+ARG WAN_TEXT_ENCODER_REPO=Comfy-Org/Wan_2.2_ComfyUI_Repackaged
+ARG WAN_TEXT_ENCODER_FILE=split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
+ARG WAN_VAE_FILE=split_files/vae/wan2.2_vae.safetensors
+
+RUN mkdir -p models/diffusion_models models/text_encoders models/vae \
+    && hf download "$WAN_ANIMATE_REPO" "$WAN_ANIMATE_FILE" --local-dir /tmp/dl-animate \
+    && mv "/tmp/dl-animate/$WAN_ANIMATE_FILE" "models/diffusion_models/$(basename "$WAN_ANIMATE_FILE")" \
+    && hf download "$WAN_TEXT_ENCODER_REPO" "$WAN_TEXT_ENCODER_FILE" --local-dir /tmp/dl-te \
+    && mv "/tmp/dl-te/$WAN_TEXT_ENCODER_FILE" "models/text_encoders/$(basename "$WAN_TEXT_ENCODER_FILE")" \
+    && hf download "$WAN_TEXT_ENCODER_REPO" "$WAN_VAE_FILE" --local-dir /tmp/dl-vae \
+    && mv "/tmp/dl-vae/$WAN_VAE_FILE" "models/vae/$(basename "$WAN_VAE_FILE")" \
+    && rm -rf /tmp/dl-animate /tmp/dl-te /tmp/dl-vae
+
+COPY gateway/video_proxy.py gateway/video_restore.py /opt/gpu-studio/
+COPY gateway/video_start.sh /opt/gpu-studio/video_start.sh
+RUN sed -i 's/\r$//' /opt/gpu-studio/video_start.sh && chmod 755 /opt/gpu-studio/video_start.sh
+HEALTHCHECK NONE
+ENTRYPOINT ["/opt/gpu-studio/video_start.sh"]

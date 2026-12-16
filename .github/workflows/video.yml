@@ -1,0 +1,91 @@
+name: Build VideoStudio gateway
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        # The base ComfyUI image plus a baked-in Wan2.2-Animate-14B GGUF (plus
+        # text encoder and VAE, together well over 15GB) does not fit in the
+        # runner's default ~14GB free SSD. Remove large preinstalled toolchains
+        # this job never uses; this changes only this job's disposable runner.
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          docker system prune -af --volumes || true
+          df -h
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.video
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/gpu-studio:video
+      - name: Disk space after build
+        if: always()
+        run: df -h
+      - name: Report compressed image size (must stay under SaladCloud's 35GB cap)
+        run: |
+          docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} --raw > manifest.json || true
+          cat manifest.json | python3 -c "
+import json,sys
+try:
+    m=json.load(sys.stdin)
+    layers=m.get('layers',[]) or sum((im.get('layers',[]) for im in m.get('manifests',[])),[])
+    total=sum(l.get('size',0) for l in layers)
+    print(f'Approx compressed size: {total/1e9:.2f} GB')
+except Exception as e:
+    print('Could not compute size from manifest:', e)
+"
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.70.0
+      - name: Scan published image for leaked secrets (authenticated, retried)
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
+        run: |
+          set -u
+          for attempt in 1 2 3 4 5 6; do
+            if trivy image --scanners secret --severity CRITICAL,HIGH --exit-code 1 --timeout 20m "$IMAGE" > scan.log 2>&1; then
+              echo "Secret scan clean on attempt $attempt"
+              cat scan.log
+              exit 0
+            fi
+            cat scan.log
+            if grep -q "FATAL" scan.log; then
+              wait=$((attempt*30))
+              echo "Transient/analysis error on attempt $attempt — retrying in ${wait}s"
+              sleep "$wait"
+              continue
+            fi
+            echo "Trivy reported CRITICAL/HIGH secret findings — failing, not retrying."
+            exit 1
+          done
+          echo "Secret scan did not complete cleanly after 6 attempts (all transient/analysis errors)"
+          exit 1
+      - name: Verify Wan2.2-Animate weights and gateway landed correctly
+        run: |
+          docker run --rm --entrypoint sh \
+            ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
+            -c 'set -eux
+              ls /opt/ComfyUI/models/diffusion_models/ | grep -qi animate
+              ls /opt/ComfyUI/models/text_encoders/ | grep -qi umt5
+              ls /opt/ComfyUI/models/vae/ | grep -qi wan
+              test -f /opt/gpu-studio/video_proxy.py
+              test -x /opt/gpu-studio/video_start.sh'
