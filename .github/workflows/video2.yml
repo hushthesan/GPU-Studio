@@ -1,4 +1,3 @@
-# Re-pushed to force GitHub Actions to re-index workflow_dispatch trigger.
 name: Build VideoStudio gateway
 on:
   workflow_dispatch:
