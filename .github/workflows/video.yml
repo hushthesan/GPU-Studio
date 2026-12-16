@@ -39,17 +39,8 @@ jobs:
         run: df -h
       - name: Report compressed image size (must stay under SaladCloud's 35GB cap)
         run: |
-          docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} --raw > manifest.json || true
-          cat manifest.json | python3 -c "
-import json,sys
-try:
-    m=json.load(sys.stdin)
-    layers=m.get('layers',[]) or sum((im.get('layers',[]) for im in m.get('manifests',[])),[])
-    total=sum(l.get('size',0) for l in layers)
-    print(f'Approx compressed size: {total/1e9:.2f} GB')
-except Exception as e:
-    print('Could not compute size from manifest:', e)
-"
+          python3 .github/workflows/scripts/report_image_size.py \
+            "ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}"
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
