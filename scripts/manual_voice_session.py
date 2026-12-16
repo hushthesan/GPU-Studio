@@ -20,7 +20,7 @@ def main():
    started=True
    print('SURVEILLANCE PRETE : demarrage manuel autorise.',flush=True)
   else:
-   subprocess.run([sys.executable,str(ROOT/'scripts'/'start_voice.py'),'--authorized'],check=True,timeout=75);started=True
+   subprocess.run([sys.executable,str(ROOT/'scripts'/'start_voice.py'),'--authorized'],check=True,timeout=110);started=True
   print('Démarrage protégé demandé ; restauration en attente.',flush=True)
   deadline=time.monotonic()+3600;restored=False;submitted=False
   while time.monotonic()<deadline:

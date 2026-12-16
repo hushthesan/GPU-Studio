@@ -48,12 +48,12 @@ def main():
         # guard's confirmation hasn't caught up yet — retry briefly instead
         # of treating it as a real double-start.
         arm = None
-        for attempt in range(6):
+        for attempt in range(12):
             try:
                 arm = request(guard+'/arm', gh, 'POST'); break
             except urllib.error.HTTPError as ex:
-                if ex.code != 409 or attempt == 5: raise
-                time.sleep(5)
+                if ex.code != 409 or attempt == 11: raise
+                time.sleep(6)
         armed = bool(arm.get('armed'))
         if arm.get('run_limit_ms') != 3600000: raise ValueError('Remote runtime limit is not 60 minutes')
         status = request(guard+'/status', gh); now = status.get('server_now'); alarm = status.get('alarm'); lease = status.get('lease') or {}
