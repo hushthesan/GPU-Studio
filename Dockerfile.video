@@ -9,16 +9,28 @@ WORKDIR /opt/ComfyUI
 
 RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
 
-# Motion-transfer specific custom nodes:
+# Motion-transfer specific custom nodes, matching exactly what QuantStack's own
+# example workflow (workflows/wan_animate_native.json) requires node-for-node
+# (verified against its node list, not guessed):
 #  - ComfyUI-GGUF: loads the quantized Wan2.2-Animate GGUF UNET (keeps the image
 #    under SaladCloud's 35GB compressed cap; see weight choice below).
 #  - comfyui_controlnet_aux: DWPose preprocessing of the user's reference video.
 #  - ComfyUI-VideoHelperSuite: load the reference video / save the vertical output
 #    clip (ComfyUI core's own video nodes target image sequences, not mp4 I/O).
+#  - ComfyUI-KJNodes: INTConstant/ImageResizeKJv2/mask & crop utility nodes used
+#    throughout the workflow's resize/mask plumbing.
+#  - ComfyUI-segment-anything-2: isolates the filmed person in the reference
+#    video so pose/identity extraction ignores background clutter.
+#  - ComfyUI-WanVideoWrapper: only used here for FaceMaskFromPoseKeypoints.
+#  - ComfyLiterals: trivial typed-constant nodes (Int, etc).
 RUN git clone --depth 1 https://github.com/city96/ComfyUI-GGUF.git custom_nodes/ComfyUI-GGUF \
     && git clone --depth 1 https://github.com/Fannovel16/comfyui_controlnet_aux.git custom_nodes/comfyui_controlnet_aux \
     && git clone --depth 1 https://github.com/kosinkadink/ComfyUI-VideoHelperSuite.git custom_nodes/ComfyUI-VideoHelperSuite \
-    && for d in ComfyUI-GGUF comfyui_controlnet_aux ComfyUI-VideoHelperSuite; do \
+    && git clone --depth 1 https://github.com/kijai/ComfyUI-KJNodes.git custom_nodes/ComfyUI-KJNodes \
+    && git clone --depth 1 https://github.com/kijai/ComfyUI-segment-anything-2.git custom_nodes/ComfyUI-segment-anything-2 \
+    && git clone --depth 1 https://github.com/kijai/ComfyUI-WanVideoWrapper.git custom_nodes/ComfyUI-WanVideoWrapper \
+    && git clone --depth 1 https://github.com/M1kep/ComfyLiterals.git custom_nodes/ComfyLiterals \
+    && for d in ComfyUI-GGUF comfyui_controlnet_aux ComfyUI-VideoHelperSuite ComfyUI-KJNodes ComfyUI-segment-anything-2 ComfyUI-WanVideoWrapper ComfyLiterals; do \
          [ -f custom_nodes/$d/requirements.txt ] && uv pip install --system --no-cache-dir -c /opt/pytorch-constraints.txt -r custom_nodes/$d/requirements.txt || true; \
        done
 
@@ -32,16 +44,27 @@ ARG WAN_ANIMATE_REPO=QuantStack/Wan2.2-Animate-14B-GGUF
 ARG WAN_ANIMATE_FILE=Wan2.2-Animate-14B-Q5_K_S.gguf
 ARG WAN_TEXT_ENCODER_REPO=Comfy-Org/Wan_2.2_ComfyUI_Repackaged
 ARG WAN_TEXT_ENCODER_FILE=split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
-ARG WAN_VAE_FILE=split_files/vae/wan2.2_vae.safetensors
+# wan_2.1_vae.safetensors, not wan2.2_vae.safetensors: the 14B Animate/T2V/I2V
+# models kept Wan2.1's VAE (only the 5B TI2V model uses the newer one), and
+# QuantStack's own example workflow's VAELoader node confirms this filename.
+ARG WAN_VAE_FILE=split_files/vae/wan_2.1_vae.safetensors
+# SAM2 checkpoint used by ComfyUI-segment-anything-2 to isolate the filmed
+# person in the reference video. Baked in so DownloadAndLoadSAM2Model's own
+# runtime fetch (it checks models/sam2/<file> and only downloads if absent)
+# never triggers during a billed session.
+ARG SAM2_REPO=Kijai/sam2-safetensors
+ARG SAM2_FILE=sam2_hiera_base_plus.safetensors
 
-RUN mkdir -p models/diffusion_models models/text_encoders models/vae \
+RUN mkdir -p models/diffusion_models models/text_encoders models/vae models/sam2 \
     && hf download "$WAN_ANIMATE_REPO" "$WAN_ANIMATE_FILE" --local-dir /tmp/dl-animate \
     && mv "/tmp/dl-animate/$WAN_ANIMATE_FILE" "models/diffusion_models/$(basename "$WAN_ANIMATE_FILE")" \
     && hf download "$WAN_TEXT_ENCODER_REPO" "$WAN_TEXT_ENCODER_FILE" --local-dir /tmp/dl-te \
     && mv "/tmp/dl-te/$WAN_TEXT_ENCODER_FILE" "models/text_encoders/$(basename "$WAN_TEXT_ENCODER_FILE")" \
     && hf download "$WAN_TEXT_ENCODER_REPO" "$WAN_VAE_FILE" --local-dir /tmp/dl-vae \
     && mv "/tmp/dl-vae/$WAN_VAE_FILE" "models/vae/$(basename "$WAN_VAE_FILE")" \
-    && rm -rf /tmp/dl-animate /tmp/dl-te /tmp/dl-vae
+    && hf download "$SAM2_REPO" "$SAM2_FILE" --local-dir /tmp/dl-sam2 \
+    && mv "/tmp/dl-sam2/$SAM2_FILE" "models/sam2/$SAM2_FILE" \
+    && rm -rf /tmp/dl-animate /tmp/dl-te /tmp/dl-vae /tmp/dl-sam2
 
 COPY gateway/video_proxy.py gateway/video_restore.py /opt/gpu-studio/
 COPY gateway/video_start.sh /opt/gpu-studio/video_start.sh
