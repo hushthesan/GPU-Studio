@@ -15,6 +15,17 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     python3 /opt/gpu-studio/build_install_cosyvoice.py \
     && rm -rf /tmp/cosyvoice-build-data
 
+# The one-click installer also points the engine at its dedicated venv via
+# OMNIVOICE_COSYVOICE_DIR, but it only persists that pointer into
+# OMNIVOICE_DATA_DIR (prefs.json) — the throwaway build-time data dir above,
+# which gets wiped. Without this, VoiceStudio's engine picker finds the
+# install (sidecar_install.get_status reports installed:true from the
+# filesystem alone) but still can't launch it, since
+# engines.cosyvoice_subprocess.own_venv_python() reads this env var to find
+# the venv. The path is deterministic given OMNIVOICE_ENGINES_DIR, so bake it
+# in directly instead of relying on prefs.json surviving.
+ENV OMNIVOICE_COSYVOICE_DIR=/opt/omnivoice_engines/cosyvoice/CosyVoice
+
 COPY gateway/voice_proxy.py gateway/voice_restore.py gateway/voice_prefetch.py /opt/gpu-studio/
 COPY gateway/voice_start.sh /opt/gpu-studio/voice_start.sh
 RUN sed -i 's/\r$//' /opt/gpu-studio/voice_start.sh && chmod 755 /opt/gpu-studio/voice_start.sh
