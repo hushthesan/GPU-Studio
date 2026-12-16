@@ -2,6 +2,7 @@
 import base64, json, pathlib, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
+from selenium.common.exceptions import TimeoutException
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 
 def main():
@@ -46,7 +47,19 @@ def main():
   else:raise RuntimeError('Service unavailable before preparation deadline')
   driver.execute_cdp_cmd('Network.enable',{});driver.execute_cdp_cmd('Network.setExtraHTTPHeaders',{'headers':{'Authorization':basic}})
   driver.get(base+'/');driver.execute_cdp_cmd('Network.setExtraHTTPHeaders',{'headers':{}})
-  result=driver.execute_async_script("""const key=arguments[0], done=arguments[arguments.length-1];fetch('/api/auth/session',{method:'POST',credentials:'include',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json','X-VoiceStudio-CSRF':'1'},body:JSON.stringify({transport:'cookie'})}).then(r=>done(r.status)).catch(()=>done(0));""",env['OMNIVOICE_API_KEY'])
+  driver.set_script_timeout(90)
+  auth_script="""const key=arguments[0], done=arguments[arguments.length-1];fetch('/api/auth/session',{method:'POST',credentials:'include',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json','X-VoiceStudio-CSRF':'1'},body:JSON.stringify({transport:'cookie'})}).then(r=>done(r.status)).catch(()=>done(0));"""
+  # A cold backend can still be warming up its selected engine (e.g. loading
+  # CosyVoice's weights into VRAM for the first time this process) when this
+  # first authenticated request lands; one slow attempt must not abort the
+  # whole session.
+  result=None
+  for attempt in range(2):
+   try:
+    result=driver.execute_async_script(auth_script,env['OMNIVOICE_API_KEY']);break
+   except TimeoutException:
+    if attempt==1:raise
+    print('Authentification lente ; nouvelle tentative...',flush=True)
   if result not in (200, 204):raise RuntimeError('Native authentication failed (HTTP '+str(result)+')')
   driver.refresh()
   collector_log=open(ROOT/'voice-data'/'collector.log','a',buffering=1,encoding='utf-8')
