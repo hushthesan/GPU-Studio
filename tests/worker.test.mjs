@@ -10,6 +10,13 @@ assert.throws(()=>evaluate(initial,group(0),50000));
 assert.equal(evaluate({...initial,charged_ms:3580000},group(1),11000).stop_requested,false);
 assert.equal(evaluate({...initial,charged_ms:3590000},group(1),11000).stop_requested,true);
 assert.equal(evaluate({...initial,created:-3600000},group(0),11000).stop_requested,true);
+// Regression for the VideoStudio incident: once the instance has started
+// running, PREP_MAX must stop applying as an absolute wall-clock deadline -
+// a slow image pull eating most of the 60-minute prep window must not then
+// cut off a session that has barely been running, with charged_ms nowhere
+// near RUN_MAX.
+assert.equal(evaluate({...initial,was_running:true,charged_ms:100000,created:0,last_poll:3600000-10},group(1),3600000+100).stop_requested,false);
+assert.equal(evaluate({...initial,was_running:false,created:0,last_poll:3600000-10},group(0),3600000+100).stop_requested,true);
 assert.equal(confirmedStopped(group(0,'stopped')),true);assert.equal(confirmedStopped(group(1,'stopped')),false);
 const data=new Map();let alarm=0;const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),setAlarm:async v=>{alarm=v},getAlarm:async()=>alarm};
 const g=new Guard({storage},{SALAD_ORG:'org',SALAD_PROJECT:'project',SALAD_GROUP:'group',SALAD_API_KEY:'secret'});

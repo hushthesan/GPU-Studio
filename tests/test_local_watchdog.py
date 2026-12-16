@@ -14,4 +14,19 @@ class LocalGuardTests(unittest.TestCase):
  def test_elapsed_and_disconnect(self):
   lease={'created':0,'last':0,'charged':0,'running':False};counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0};self.assertFalse(m.update(lease,{'current_state':{'instance_status_counts':counts}},10));self.assertEqual(lease['charged'],10)
   with self.assertRaises(ValueError):m.update(lease,{'current_state':{'instance_status_counts':counts}},100)
+ def test_prep_deadline_does_not_cut_off_a_session_already_running(self):
+  # Regression for the VideoStudio incident: a slow image pull left a long
+  # gap before the instance first ran, then PREP_MAX kept applying as an
+  # absolute wall-clock deadline even after it had been running for a
+  # while, stopping a session whose actual (billable) running time was
+  # nowhere near RUN_MAX. Once running has started, only RUN_MAX may stop it.
+  counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0}
+  lease={'created':0,'last':m.PREP_MAX-1,'charged':100,'running':True}
+  stop=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
+  self.assertFalse(stop)
+ def test_prep_deadline_still_applies_while_never_run(self):
+  counts={'running_count':0,'creating_count':1,'allocating_count':0,'stopping_count':0}
+  lease={'created':0,'last':m.PREP_MAX-1,'charged':0,'running':False}
+  stop=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
+  self.assertTrue(stop)
 if __name__=='__main__':unittest.main()

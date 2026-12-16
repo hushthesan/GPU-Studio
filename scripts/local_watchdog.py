@@ -8,9 +8,14 @@ def update(lease,group,now):
     gap=now-lease['last'];
     if gap<0 or gap>MAX_GAP: raise ValueError('Monitoring interrupted')
     running=counts['running_count']>0
-    if lease['running'] or running: lease['charged']+=gap
+    # PREP_MAX only bounds the wait for the FIRST start (abandon a session
+    # stuck allocating/pulling forever). Once it has ever run, only RUN_MAX
+    # governs - otherwise a slow image pull eats into the user's actual
+    # working time under the same 60-minute wall-clock deadline.
+    has_run=lease['running'] or running
+    if has_run: lease['charged']+=gap
     lease.update(last=now,running=running)
-    return now-lease['created']>=PREP_MAX or lease['charged']>=RUN_MAX
+    return (not has_run and now-lease['created']>=PREP_MAX) or lease['charged']>=RUN_MAX
 
 def request_stop(org,project,group,token):
     if any(not re.fullmatch(r'[a-z][a-z0-9-]{1,62}',x) for x in (org,project,group)): raise ValueError('Invalid resource')

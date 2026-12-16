@@ -14,8 +14,15 @@ export function evaluate(lease, group, now) {
   const elapsed=now-lease.last_poll;
   if(elapsed<0||elapsed>MAX_GAP) throw Error('Monitoring gap');
   const isRunning=c.running_count>0;
-  const charged=lease.charged_ms+((lease.was_running||isRunning)?elapsed:0);
-  return {...lease,charged_ms:charged,was_running:isRunning,last_poll:now,stop_requested:lease.stop_requested||now>=lease.created+PREP_MAX||charged>=RUN_MAX};
+  // PREP_MAX bounds only the wait for the instance to FIRST start running
+  // (abandon a session stuck allocating/pulling forever). Once it has ever
+  // run, only RUN_MAX governs - otherwise a slow image pull (e.g. a large,
+  // uncached model image) silently eats into the user's actual working time
+  // under the same 60-minute wall-clock deadline, stopping a session that
+  // had barely been in active use.
+  const hasRun=lease.was_running||isRunning;
+  const charged=lease.charged_ms+(hasRun?elapsed:0);
+  return {...lease,charged_ms:charged,was_running:isRunning,last_poll:now,stop_requested:lease.stop_requested||(!hasRun&&now>=lease.created+PREP_MAX)||charged>=RUN_MAX};
 }
 // A single flaky poll of Salad's API (network blip, brief rate limit) must
 // not fail-closed the whole session: retry a couple of times, comfortably
