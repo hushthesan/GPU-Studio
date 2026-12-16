@@ -1,5 +1,5 @@
 """Launch only a prevalidated, explicitly authorised VoiceStudio test."""
-import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.request
+import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GROUP = 'gpu-voice-manual'
@@ -42,7 +42,19 @@ def main():
             raise SystemExit('Gateway or VoiceStudio credential is not confirmed')
     armed = False
     try:
-        arm = request(guard+'/arm', gh, 'POST'); armed = bool(arm.get('armed'))
+        # The guard's own alarm confirms a prior stop asynchronously (one
+        # POLL cycle behind Salad). Salad itself is already confirmed
+        # genuinely stopped above (validate()), so a 409 here just means the
+        # guard's confirmation hasn't caught up yet — retry briefly instead
+        # of treating it as a real double-start.
+        arm = None
+        for attempt in range(6):
+            try:
+                arm = request(guard+'/arm', gh, 'POST'); break
+            except urllib.error.HTTPError as ex:
+                if ex.code != 409 or attempt == 5: raise
+                time.sleep(5)
+        armed = bool(arm.get('armed'))
         if arm.get('run_limit_ms') != 3600000: raise ValueError('Remote runtime limit is not 60 minutes')
         status = request(guard+'/status', gh); now = status.get('server_now'); alarm = status.get('alarm'); lease = status.get('lease') or {}
         if not armed or not isinstance(now,int) or not isinstance(alarm,int) or not now < alarm <= now+30000 or lease.get('stop_requested') is not False: raise ValueError('Remote alarm unavailable')
