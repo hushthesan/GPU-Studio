@@ -1,0 +1,12 @@
+{
+  "THOMAS_FR": {
+    "ref_audio": "voice-data/references/voix francaise - 5 secondes.mp3",
+    "language": "fr",
+    "default_instruct": "Speak naturally and calmly, as if explaining something interesting to a friend in a relaxed one-to-one conversation. Use subtle, spontaneous intonation, realistic pacing and natural pauses. Sound confident but understated. Maintain the exact vocal identity of the reference speaker. Avoid advertising delivery, exaggerated enthusiasm, dramatic emphasis, motivational speaking and audiobook narration. Make the speech sound spontaneous and human rather than scripted or performed."
+  },
+  "ALEX_EN": {
+    "ref_audio": "voice-data/references/voix anglaise - 5 secondes.mp3",
+    "language": "en",
+    "default_instruct": "Speak naturally and calmly, as if explaining something interesting to a friend in a relaxed one-to-one conversation. Use subtle, spontaneous intonation, realistic pacing and natural pauses. Sound confident but understated. Maintain the exact vocal identity of the reference speaker. Avoid advertising delivery, exaggerated enthusiasm, dramatic emphasis, motivational speaking and audiobook narration. Make the speech sound spontaneous and human rather than scripted or performed."
+  }
+}

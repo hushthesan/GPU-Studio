@@ -13,3 +13,6 @@ __pycache__/
 voicestudio-source/
 voice-data/
 voicestudio-deployed/
+
+# Local VideoStudio test/session artifacts (logs, mock gateway, diagnostics) - not source
+video-data/
