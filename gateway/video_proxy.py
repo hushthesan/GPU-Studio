@@ -16,6 +16,7 @@ INPUTS = pathlib.Path('/opt/ComfyUI/user/default/videostudio_data/inputs')
 OUTPUTS = pathlib.Path('/opt/ComfyUI/user/default/videostudio_data/outputs')
 WORKFLOWS = pathlib.Path('/opt/ComfyUI/user/default/workflows')
 RESTORE_MARKER = pathlib.Path('/tmp/videostudio-restore-ready')
+COMFY_LOG = pathlib.Path('/opt/ComfyUI/user/default/videostudio_data/comfy.log')
 
 def snapshot(target):
     """Tar the user's own inputs/outputs/saved workflows; never the baked-in model weights."""
@@ -75,6 +76,28 @@ async def handle(req):
             filename = pathlib.Path(directory) / 'snapshot.tar.gz'
             await asyncio.to_thread(snapshot, filename)
             return web.Response(body=filename.read_bytes(), content_type='application/gzip', headers={'Cache-Control': 'no-store'})
+    if req.path == '/_studio/health':
+        # Independent of this gateway's own liveness: actually reaches the
+        # ComfyUI backend on 8188, which can be down for a long time (OOM,
+        # crash loop, stuck restore wait) while this proxy itself answers fine.
+        if req.method != 'GET':
+            return web.Response(status=403)
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=5)) as probe:
+                async with probe.get('http://127.0.0.1:8188/system_stats') as res:
+                    if res.status < 500:
+                        return web.Response(status=200, text='ComfyUI reachable', headers={'Cache-Control': 'no-store'})
+        except Exception:
+            pass
+        return web.Response(status=503, text='ComfyUI not reachable', headers={'Cache-Control': 'no-store'})
+    if req.path == '/_studio/diag':
+        if req.method != 'GET' or not basic:
+            return web.Response(status=403)
+        try:
+            data = COMFY_LOG.read_bytes()[-200_000:]
+        except OSError:
+            data = b'(no comfy.log yet)'
+        return web.Response(body=data, content_type='text/plain', headers={'Cache-Control': 'no-store'})
     target = 'http://127.0.0.1:8188' + req.rel_url.raw_path_qs
     omit = {'host', 'authorization', 'connection', 'upgrade', 'content-length', 'transfer-encoding', 'proxy-authorization'}
     headers = {k: v for k, v in req.headers.items() if k.lower() not in omit and not k.lower().startswith('sec-websocket-')}

@@ -17,6 +17,7 @@ comfy --workspace /opt/ComfyUI launch -- \
   --listen 127.0.0.1 --port 8188 \
   --input-directory /opt/ComfyUI/user/default/videostudio_data/inputs \
   --output-directory /opt/ComfyUI/user/default/videostudio_data/outputs \
+  >> /opt/ComfyUI/user/default/videostudio_data/comfy.log 2>&1 \
   & backend=$!
 while kill -0 "$backend" 2>/dev/null && kill -0 "$proxy" 2>/dev/null; do sleep 2; done
 exit 1
