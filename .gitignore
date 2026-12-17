@@ -16,3 +16,6 @@ voicestudio-deployed/
 
 # Local VideoStudio test/session artifacts (logs, mock gateway, diagnostics) - not source
 video-data/
+
+# Local-only infra snapshots/restore docs, never published
+backups/
