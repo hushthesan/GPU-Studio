@@ -3,7 +3,12 @@ import argparse, hmac, json, pathlib, subprocess, sys, time, urllib.error, urlli
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GROUP = 'gpu-voice-manual'
-GPU = 'a5db5c50-cbcb-4596-ae80-6a0c8090d80f'
+GPU_CLASSES = {
+    '3090': 'a5db5c50-cbcb-4596-ae80-6a0c8090d80f',    # RTX 3090 24GB - cheapest, tried first
+    '3090ti': '9998fe42-04a5-4807-b3a5-849943f16c38',  # RTX 3090 Ti 24GB - 2nd choice
+    '4090': 'ed563892-aacd-40f5-80b7-90c9be6c759b',    # RTX 4090 24GB - 3rd choice
+}
+AUTO_GPU_CLASSES = [GPU_CLASSES['3090'], GPU_CLASSES['3090ti'], GPU_CLASSES['4090']]
 IMAGE_PREFIX = 'ghcr.io/hushthesan/gpu-studio@sha256:'
 
 def request(url, headers, method='GET'):
@@ -11,17 +16,23 @@ def request(url, headers, method='GET'):
     with urllib.request.urlopen(q, timeout=12) as response:
         body = response.read(); return json.loads(body) if body else {}
 
-def validate(group, digest):
+def validate(group, digest, expected_classes):
     c = group.get('container', {}); network = group.get('networking', {}); state = group.get('current_state', {})
     counts = state.get('instance_status_counts', {})
     if group.get('name') != GROUP or group.get('priority') != 'high' or group.get('replicas') != 1 or group.get('autostart_policy') is not False: raise ValueError('Unsafe group configuration')
-    if c.get('image') != IMAGE_PREFIX + digest or c.get('resources', {}).get('gpu_classes') != [GPU]: raise ValueError('Unexpected image or GPU')
+    if c.get('image') != IMAGE_PREFIX + digest or c.get('resources', {}).get('gpu_classes') != expected_classes: raise ValueError('Unexpected image or GPU')
     if network.get('port') != 3900 or network.get('auth') is not False or not network.get('dns', '').endswith('.salad.cloud'): raise ValueError('Unexpected gateway')
     if group.get('pending_change') is not False or state.get('status') != 'stopped' or any(counts.get(k) != 0 for k in ('allocating_count','creating_count','running_count','stopping_count')): raise ValueError('Group not fully stopped or update pending')
 
 def main():
-    parser = argparse.ArgumentParser(); parser.add_argument('--authorized', action='store_true'); args = parser.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--authorized', action='store_true')
+    parser.add_argument('--mode', choices=['auto', 'manual'], default='auto', help='auto: let Salad pick the first available of 3090/3090Ti/4090 (default). manual: pin one GPU class.')
+    parser.add_argument('--gpu', choices=list(GPU_CLASSES), help='required with --mode manual')
+    args = parser.parse_args()
     if not args.authorized: raise SystemExit('Explicit authorisation required')
+    if args.mode == 'manual' and not args.gpu: raise SystemExit('--gpu is required with --mode manual')
+    expected_classes = AUTO_GPU_CLASSES if args.mode == 'auto' else [GPU_CLASSES[args.gpu]]
     env = dict(line.split('=',1) for line in (ROOT/'.env').read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
     digest = env.get('VOICE_IMAGE_DIGEST', '')
     if not digest.startswith('sha256:') or len(digest) != 71: raise SystemExit('Verified image digest required')
@@ -33,7 +44,7 @@ def main():
     if not any(b.get('name')=='SALAD_GROUP' and b.get('text')==GROUP for b in bindings): raise SystemExit('Remote guard targets a different group')
     groups = request('https://api.salad.com/api/public/organizations/midas-voice/projects/default/containers', sh).get('items', [])
     if not groups or any(x.get('name') != GROUP and (x.get('autostart_policy') is not False or x.get('current_state', {}).get('status') != 'stopped') for x in groups): raise SystemExit('Another group is not safely stopped')
-    group = request(salad, sh); validate(group, digest[7:])
+    group = request(salad, sh); validate(group, digest[7:], expected_classes)
     configured = group.get('container', {}).get('environment_variables', {})
     if configured.get('STUDIO_RESTORE_REQUIRED') != '1': raise SystemExit('Automatic restoration is not enabled')
     if not list((ROOT/'voice-data'/'configurations').glob('*.tar.gz')): raise SystemExit('Local snapshot required')
