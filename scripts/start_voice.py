@@ -51,7 +51,7 @@ def main():
     for key in ('STUDIO_PASSWORD', 'OMNIVOICE_API_KEY'):
         if len(env.get(key, '')) < 32 or not hmac.compare_digest(configured.get(key, ''), env[key]):
             raise SystemExit('Gateway or VoiceStudio credential is not confirmed')
-    armed = False
+    armed = False; watcher = None
     try:
         # The guard's own alarm confirms a prior stop asynchronously (one
         # POLL cycle behind Salad). Salad itself is already confirmed
@@ -76,6 +76,16 @@ def main():
         request(salad+'/start', sh, 'POST')
         print('Start requested with both guards active.')
     except Exception:
+        # A watchdog that is already alive (spawned above, or still exiting
+        # from a failed poll() check) must never be left behind: it would
+        # keep running unsupervised with standing authority to stop this
+        # group on its own later, with no session left to explain it (#1803).
+        if watcher is not None and watcher.poll() is None:
+            try:
+                watcher.terminate(); watcher.wait(timeout=5)
+            except Exception:
+                try: watcher.kill()
+                except Exception: pass
         if armed:
             try: request(guard+'/stop', gh, 'POST')
             except Exception: pass

@@ -11,12 +11,98 @@ Two modes:
   --plan <file>      Run every pending task of a JSON production plan
                      (see voice-data/production_plans/*.json).
 """
-import argparse, base64, json, os, pathlib, subprocess, sys, tempfile, time, urllib.parse, wave
+import argparse, base64, json, os, pathlib, re, subprocess, sys, tempfile, time, urllib.parse, wave
 import requests
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROFILES_PATH = ROOT / 'scripts' / 'voice_profiles.json'
 LOG_DIR = ROOT / 'voice-data' / 'production_logs'
+FFMPEG = r'C:\Users\glenn.ngodje\VoiceStudio-Test\data\media_tools\ffbin-df95abcb0ce6\win32\ffmpeg.exe'
+
+# The gateway's own HTTP timeout is 100s (measured and confirmed against our
+# session logs on 2026-12-17: 4 real "/generate" calls completed server-side
+# in 216-255s with no backend failure, which would still have hit an HTTP 524
+# in front of it). SAFETY_MARGIN_S keeps every single call well clear of that
+# edge rather than racing it. RTF_ASSUMED_DEFAULT is the worst real RTF we
+# measured that evening (cold-start call included) - conservative until a
+# real call in *this* run recalibrates it.
+GATEWAY_TIMEOUT_S = 100
+SAFETY_MARGIN_S = 20
+RTF_ASSUMED_DEFAULT = 6.0
+# Deliberately pessimistic (overestimates audio length -> smaller, safer
+# chunks): real measured French narration runs faster than this.
+CHARS_PER_SECOND = 11
+IDLE_WARN_S = 240  # CosyVoice's sidecar is reaped after 300s idle (confirmed in omnivoice.log); warn before that, don't silently eat the cost.
+CROSSFADE_MS = 120
+
+
+def estimate_audio_seconds(text: str) -> float:
+    return max(len(text), 1) / CHARS_PER_SECOND
+
+
+_SENTENCE_RE = re.compile(r'(?<=[.!?])\s+')
+
+
+def split_text_for_budget(text: str, max_audio_s: float) -> list[str]:
+    """Split on sentence boundaries first, then on commas if one sentence
+    alone would still bust the budget. Never rewrites the words themselves -
+    only where it cuts."""
+    max_chars = max(max_audio_s * CHARS_PER_SECOND, 20)
+    sentences = [s for s in _SENTENCE_RE.split(text.strip()) if s]
+    if not sentences:
+        return [text]
+    pieces = []
+    for sentence in sentences:
+        if len(sentence) <= max_chars:
+            pieces.append(sentence)
+            continue
+        parts = [p for p in re.split(r'(?<=,)\s+', sentence) if p]
+        chunk = ''
+        for p in parts:
+            candidate = (chunk + ' ' + p).strip() if chunk else p
+            if len(candidate) > max_chars and chunk:
+                pieces.append(chunk)
+                chunk = p
+            else:
+                chunk = candidate
+        if chunk:
+            pieces.append(chunk)
+    chunks, current = [], ''
+    for piece in pieces:
+        candidate = (current + ' ' + piece).strip() if current else piece
+        if len(candidate) > max_chars and current:
+            chunks.append(current)
+            current = piece
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or [text]
+
+
+def crossfade_concat(wav_paths: list[pathlib.Path], dest: pathlib.Path, crossfade_ms: int = CROSSFADE_MS):
+    """Join WAV files with a short equal-power crossfade at each splice so
+    consecutive chunks/segments have no audible cut. No new generation:
+    pure audio-file assembly."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if len(wav_paths) == 1:
+        import shutil
+        shutil.copyfile(wav_paths[0], dest)
+        return
+    cmd = [FFMPEG, '-y']
+    for p in wav_paths:
+        cmd += ['-i', str(p)]
+    n = len(wav_paths)
+    filt_parts = []
+    prev = '[0:a]'
+    for i in range(1, n):
+        out_label = f'[xf{i}]' if i < n - 1 else '[out]'
+        filt_parts.append(f'{prev}[{i}:a]acrossfade=d={crossfade_ms / 1000:.3f}:c1=tri:c2=tri{out_label}')
+        prev = out_label
+    cmd += ['-filter_complex', ';'.join(filt_parts), '-map', '[out]', str(dest)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError('ffmpeg crossfade failed: ' + r.stderr[-1000:])
 
 
 def load_env():
@@ -42,6 +128,8 @@ class VoiceSession:
         self.s.trust_env = False
         self.token = None
         self.started = False
+        self.last_generate_at = None
+        self.measured_rtf = RTF_ASSUMED_DEFAULT  # recalibrated after every real call; never relaxed below the evening's worst measurement
 
     def start(self):
         subprocess.run([sys.executable, str(ROOT / 'scripts' / 'start_voice.py'), '--authorized'],
@@ -96,6 +184,12 @@ class VoiceSession:
         print('Authentification native active.', flush=True)
 
     def generate(self, text, ref_audio_path, instruct, language, wav_bits='32', speed=1.0):
+        if self.last_generate_at is not None:
+            gap = time.monotonic() - self.last_generate_at
+            if gap > IDLE_WARN_S:
+                print('Attention: %.0fs sans génération - le sidecar CosyVoice a probablement '
+                      'été déchargé (seuil 300s), la prochaine génération inclut un rechargement.'
+                      % gap, flush=True)
         with open(ref_audio_path, 'rb') as f:
             data = {'text': text, 'language': language, 'instruct': instruct,
                     'speed': str(speed), 'wav_bits': wav_bits, 'engine': 'cosyvoice'}
@@ -103,10 +197,22 @@ class VoiceSession:
             r = self.s.post(self.base + '/generate', data=data, files=files,
                              headers={'Authorization': 'Bearer ' + self.token, 'Origin': self.base},
                              timeout=600, allow_redirects=False)
+        self.last_generate_at = time.monotonic()
         if not r.ok:
             detail = r.text[:500]
             raise RuntimeError('Génération refusée : HTTP %s %s' % (r.status_code, detail))
         return r.content
+
+    def note_rtf(self, generation_s: float, audio_s: float):
+        """Recalibrate from a real measurement, but only ever get MORE
+        conservative - a single lucky fast call must never widen future
+        chunk sizes into the 100s timeout."""
+        if audio_s > 0:
+            observed = generation_s / audio_s
+            self.measured_rtf = max(self.measured_rtf, observed)
+
+    def max_safe_audio_s(self) -> float:
+        return max((GATEWAY_TIMEOUT_S - SAFETY_MARGIN_S) / self.measured_rtf, 5.0)
 
     def snapshot(self):
         from collect_voice import collect
@@ -140,6 +246,66 @@ def save_wav_atomic(content: bytes, dest: pathlib.Path, min_seconds=0.3):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def produce_segment(session: VoiceSession, text, ref_audio, instruct, language, dest: pathlib.Path):
+    """Generate one segment, splitting into sub-chunks only if the current
+    safety budget demands it, then reassembling with a crossfade so the
+    saved file is identical in spirit to a single-shot generation - same
+    voice reference, same instruct, same language for every sub-chunk, so
+    identity/tone/pauses stay consistent. Returns (duration_s, generation_s, n_chunks)."""
+    budget = session.max_safe_audio_s()
+    estimated = estimate_audio_seconds(text)
+    chunks = split_text_for_budget(text, budget) if estimated > budget else [text]
+    t0 = time.monotonic()
+    if len(chunks) == 1:
+        audio = session.generate(chunks[0], ref_audio, instruct, language)
+        gen_s = time.monotonic() - t0
+        duration = save_wav_atomic(audio, dest)
+        session.note_rtf(gen_s, duration)
+        return duration, gen_s, 1
+    tmp_dir = dest.parent / ('.chunks_' + dest.stem)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    chunk_paths = []
+    try:
+        for i, chunk_text in enumerate(chunks):
+            c_t0 = time.monotonic()
+            audio = session.generate(chunk_text, ref_audio, instruct, language)
+            c_gen_s = time.monotonic() - c_t0
+            c_dest = tmp_dir / f'part_{i:02d}.wav'
+            c_duration = save_wav_atomic(audio, c_dest)
+            session.note_rtf(c_gen_s, c_duration)
+            chunk_paths.append(c_dest)
+            print('  sous-segment %d/%d: %.1fs audio, %.1fs calcul' % (i + 1, len(chunks), c_duration, c_gen_s), flush=True)
+        gen_s = time.monotonic() - t0
+        crossfade_concat(chunk_paths, dest)
+        with wave.open(str(dest), 'rb') as w:
+            duration = w.getnframes() / w.getframerate()
+        return duration, gen_s, len(chunks)
+    finally:
+        for p in chunk_paths:
+            try: p.unlink()
+            except Exception: pass
+        try: tmp_dir.rmdir()
+        except Exception: pass
+
+
+def assemble_complete(plan_path: pathlib.Path, plan: dict) -> pathlib.Path | None:
+    """Concatenate the already-validated per-segment files into one complete
+    file, in segment order, with the same crossfade used between
+    sub-chunks - no new generation, pure assembly."""
+    tasks = sorted(plan['tasks'], key=lambda t: t['segment_id'])
+    if not all(t.get('status') == 'done' for t in tasks):
+        return None
+    paths = [ROOT / t['output_folder'] / t['output_filename'] for t in tasks]
+    missing = [p for p in paths if not p.is_file()]
+    if missing:
+        print('Assemblage ignoré, fichiers manquants:', missing, flush=True)
+        return None
+    dest = ROOT / tasks[0]['output_folder'] / ('AUDIO_' + plan['video_id'].replace('-', '_') + '_COMPLET.wav')
+    crossfade_concat(paths, dest)
+    print('Fichier complet assemblé (sans nouvelle génération):', dest, flush=True)
+    return dest
 
 
 def log_event(video_id: str, event: dict):
@@ -248,15 +414,15 @@ def run_plan(plan_path: pathlib.Path):
             while True:
                 attempts += 1
                 try:
-                    t_gen0 = time.monotonic()
-                    audio = session.generate(t['text'], ref_audio, instruct, profile['language'])
-                    gen_s = time.monotonic() - t_gen0
                     dest = ROOT / t['output_folder'] / t['output_filename']
-                    duration = save_wav_atomic(audio, dest)
+                    duration, gen_s, n_chunks = produce_segment(
+                        session, t['text'], ref_audio, instruct, profile['language'], dest)
                     t['status'] = 'done'
                     log_event(video_id, {'segment_id': t['segment_id'], 'status': 'done',
-                                          'duration_s': round(duration, 2), 'generation_s': round(gen_s, 2)})
-                    print('OK', t['segment_id'], '->', dest, flush=True)
+                                          'duration_s': round(duration, 2), 'generation_s': round(gen_s, 2),
+                                          'chunks': n_chunks, 'measured_rtf': round(session.measured_rtf, 2)})
+                    print('OK', t['segment_id'], '->', dest,
+                          '(%d sous-segment%s)' % (n_chunks, 's' if n_chunks > 1 else ''), flush=True)
                     break
                 except Exception as exc:
                     log_event(video_id, {'segment_id': t['segment_id'], 'status': 'error',
@@ -268,6 +434,7 @@ def run_plan(plan_path: pathlib.Path):
                     time.sleep(5)
         plan['tasks'] = tasks
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
+        assemble_complete(plan_path, plan)
         snap_path, snap_digest = session.snapshot()
         print('Snapshot de configuration sauvegardé:', snap_path, flush=True)
     finally:

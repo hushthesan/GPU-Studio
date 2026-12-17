@@ -2,6 +2,19 @@
 import argparse,json,pathlib,re,time,urllib.request
 PREP_MAX=3600; RUN_MAX=3600; POLL=10; MAX_GAP=45
 
+def log_reason(reason):
+    # Every past stop looked "spontaneous" after the fact because nothing
+    # recorded *why* (#1803): this is the one place that decision is made,
+    # so it is the one place that can write it down. Local-only (voice-data/
+    # is already untracked), best-effort - a logging failure must never be
+    # allowed to block or alter the actual stop decision above it.
+    try:
+        path=pathlib.Path(__file__).resolve().parent.parent/'voice-data'/'watchdog_stop_reasons.log'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with open(path,'a',encoding='utf-8') as f:
+            f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())} local_watchdog {reason}\n')
+    except Exception: pass
+
 def update(lease,group,now):
     counts=group.get('current_state',{}).get('instance_status_counts',{})
     if any(not isinstance(counts.get(k),int) or counts[k]<0 for k in ('running_count','creating_count','allocating_count','stopping_count')): raise ValueError('Incomplete status')
@@ -15,7 +28,9 @@ def update(lease,group,now):
     has_run=lease['running'] or running
     if has_run: lease['charged']+=gap
     lease.update(last=now,running=running)
-    return (not has_run and now-lease['created']>=PREP_MAX) or lease['charged']>=RUN_MAX
+    if not has_run and now-lease['created']>=PREP_MAX: return True,'prep_max_exceeded'
+    if lease['charged']>=RUN_MAX: return True,'run_max_exceeded'
+    return False,None
 
 def request_stop(org,project,group,token):
     if any(not re.fullmatch(r'[a-z][a-z0-9-]{1,62}',x) for x in (org,project,group)): raise ValueError('Invalid resource')
@@ -44,10 +59,14 @@ def main():
                 if attempt<2:time.sleep(2)
         try:
             if group is None:raise last_exc
-            if not stop: stop=update(lease,group,time.monotonic())
+            if not stop:
+                stop,reason=update(lease,group,time.monotonic())
+                if stop:log_reason(reason)
             c=group.get('current_state',{}).get('instance_status_counts',{})
             if stop and group.get('current_state',{}).get('status')=='stopped' and all(c.get(k)==0 for k in ('running_count','creating_count','allocating_count','stopping_count')): print('Stopped confirmed',flush=True);return
-        except Exception as e:stop=True;print('Monitoring unavailable:',type(e).__name__,flush=True)
+        except Exception as e:
+            if not stop:log_reason('monitoring_unavailable:'+type(e).__name__)
+            stop=True;print('Monitoring unavailable:',type(e).__name__,flush=True)
         if stop:
             try:print('Stop request:',request_stop(a.org,a.project,a.group,token),flush=True)
             except Exception as e:print('Stop retry:',type(e).__name__,flush=True)

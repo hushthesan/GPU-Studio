@@ -17,6 +17,11 @@ assert.equal(evaluate({...initial,created:-3600000},group(0),11000).stop_request
 // near RUN_MAX.
 assert.equal(evaluate({...initial,was_running:true,charged_ms:100000,created:0,last_poll:3600000-10},group(1),3600000+100).stop_requested,false);
 assert.equal(evaluate({...initial,was_running:false,created:0,last_poll:3600000-10},group(0),3600000+100).stop_requested,true);
+// stop_reason is diagnostic only (#1803): it must name the branch that
+// fired without changing stop_requested's own value above.
+assert.equal(evaluate({...initial,charged_ms:3590000},group(1),11000).stop_reason,'run_max_exceeded');
+assert.equal(evaluate({...initial,created:-3600000},group(0),11000).stop_reason,'prep_max_exceeded');
+assert.equal(evaluate(initial,group(1),11000).stop_reason,null);
 assert.equal(confirmedStopped(group(0,'stopped')),true);assert.equal(confirmedStopped(group(1,'stopped')),false);
 const data=new Map();let alarm=0;const storage={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),setAlarm:async v=>{alarm=v},getAlarm:async()=>alarm};
 const g=new Guard({storage},{SALAD_ORG:'org',SALAD_PROJECT:'project',SALAD_GROUP:'group',SALAD_API_KEY:'secret'});
@@ -62,6 +67,10 @@ globalThis.fetch=async()=>{throw Error('network')};await g.alarm();assert.equal(
  assert.equal(voiceData.get('lease').stop_requested,true,'voice guard must self-stop when another group is running');
  assert.equal(videoData.get('lease').stop_requested,true,'video guard must self-stop when another group is running');
  assert.ok(stopCalls>=2,'each guard must have issued its own stop request');
+ // The cross-group check is exactly the branch that made past stops on a
+ // perfectly healthy session look "spontaneous" (#1803) - it must now say so.
+ assert.equal(voiceData.get('last').stop_reason,'other_group_not_stopped');
+ assert.equal(videoData.get('last').stop_reason,'other_group_not_stopped');
 }
 
 console.log('Worker simulations OK: 60 min, paid time, transitions, missing data, interruption, stop and rearm protections, Voice/Video mutual exclusion under a simultaneous arm race');

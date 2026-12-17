@@ -12,7 +12,8 @@ class LocalGuardTests(unittest.TestCase):
   with patch('urllib.request.urlopen',return_value=Reply()) as fn:
    self.assertEqual(m.request_stop('org','project','group','private'),202);req=fn.call_args.args[0];self.assertEqual(req.method,'POST');self.assertNotIn('private',req.full_url)
  def test_elapsed_and_disconnect(self):
-  lease={'created':0,'last':0,'charged':0,'running':False};counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0};self.assertFalse(m.update(lease,{'current_state':{'instance_status_counts':counts}},10));self.assertEqual(lease['charged'],10)
+  lease={'created':0,'last':0,'charged':0,'running':False};counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0}
+  stop,reason=m.update(lease,{'current_state':{'instance_status_counts':counts}},10);self.assertFalse(stop);self.assertIsNone(reason);self.assertEqual(lease['charged'],10)
   with self.assertRaises(ValueError):m.update(lease,{'current_state':{'instance_status_counts':counts}},100)
  def test_prep_deadline_does_not_cut_off_a_session_already_running(self):
   # Regression for the VideoStudio incident: a slow image pull left a long
@@ -22,11 +23,16 @@ class LocalGuardTests(unittest.TestCase):
   # nowhere near RUN_MAX. Once running has started, only RUN_MAX may stop it.
   counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0}
   lease={'created':0,'last':m.PREP_MAX-1,'charged':100,'running':True}
-  stop=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
-  self.assertFalse(stop)
+  stop,reason=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
+  self.assertFalse(stop);self.assertIsNone(reason)
  def test_prep_deadline_still_applies_while_never_run(self):
   counts={'running_count':0,'creating_count':1,'allocating_count':0,'stopping_count':0}
   lease={'created':0,'last':m.PREP_MAX-1,'charged':0,'running':False}
-  stop=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
-  self.assertTrue(stop)
+  stop,reason=m.update(lease,{'current_state':{'instance_status_counts':counts}},m.PREP_MAX+10)
+  self.assertTrue(stop);self.assertEqual(reason,'prep_max_exceeded')
+ def test_run_max_reason_is_logged(self):
+  counts={'running_count':1,'creating_count':0,'allocating_count':0,'stopping_count':0}
+  lease={'created':0,'last':0,'charged':m.RUN_MAX-1,'running':True}
+  stop,reason=m.update(lease,{'current_state':{'instance_status_counts':counts}},1)
+  self.assertTrue(stop);self.assertEqual(reason,'run_max_exceeded')
 if __name__=='__main__':unittest.main()
