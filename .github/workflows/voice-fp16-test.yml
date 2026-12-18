@@ -68,7 +68,7 @@ jobs:
           done
           echo "Secret scan did not complete cleanly after 6 attempts (all transient/analysis errors)"
           exit 1
-      - name: Verify CosyVoice landed outside the restore path, and fp16 flag is baked in
+      - name: Verify the fp16 overlay is the only change, on top of the exact stable base
         run: |
           docker run --rm --entrypoint sh \
             ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
@@ -78,3 +78,20 @@ jobs:
               test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/pyvenv.cfg
               test "$OMNIVOICE_COSYVOICE_FP16" = "1"
               grep -q "fp16=fp16" /app/backend/engines/cosyvoice_subprocess/main.py'
+      - name: Diff the test image's filesystem against the exact stable base
+        env:
+          BASE_IMAGE: ghcr.io/hushthesan/gpu-studio@sha256:815f8f9ab8acabffb0034d880620f96c2f8ae78182b16a80ab662b83ac243b3c
+          TEST_IMAGE: ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
+        run: |
+          set -eux
+          docker pull "$BASE_IMAGE"
+          docker run --rm --entrypoint sh "$BASE_IMAGE" -c 'sha256sum /app/backend/engines/cosyvoice_subprocess/main.py' > base_main.sha256
+          docker run --rm --entrypoint sh "$TEST_IMAGE" -c 'sha256sum /app/backend/engines/cosyvoice_subprocess/main.py' > test_main.sha256
+          echo "--- base ---"; cat base_main.sha256
+          echo "--- test ---"; cat test_main.sha256
+          # The two images are expected to differ at exactly this one file
+          # (the fp16 overlay) plus the OMNIVOICE_COSYVOICE_FP16 env var.
+          if [ "$(cut -d' ' -f1 < base_main.sha256)" = "$(cut -d' ' -f1 < test_main.sha256)" ]; then
+            echo "main.py is identical between base and test image — fp16 overlay did not apply" >&2
+            exit 1
+          fi

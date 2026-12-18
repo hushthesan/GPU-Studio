@@ -1,46 +1,21 @@
-FROM ghcr.io/debpalash/voicestudio@sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99
-RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
-
-# CosyVoice 3 is baked in at build time so it survives Salad's ephemeral
-# container storage: no download on first use, no persistent Salad volume
-# needed. OMNIVOICE_ENGINES_DIR moves ALL sidecar-engine installs (venv,
-# checkout, and CosyVoice's weights, which live inside its own checkout) out
-# of /app/omnivoice_data, which must stay empty for voice_restore.py's
-# fresh-directory check on every container start.
-ENV OMNIVOICE_ENGINES_DIR=/opt/omnivoice_engines
-COPY gateway/build_install_cosyvoice.py /opt/gpu-studio/build_install_cosyvoice.py
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    OMNIVOICE_DATA_DIR=/tmp/cosyvoice-build-data \
-    OMNIVOICE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
-    python3 /opt/gpu-studio/build_install_cosyvoice.py \
-    && rm -rf /tmp/cosyvoice-build-data
-
-# The one-click installer also points the engine at its dedicated venv via
-# OMNIVOICE_COSYVOICE_DIR, but it only persists that pointer into
-# OMNIVOICE_DATA_DIR (prefs.json) — the throwaway build-time data dir above,
-# which gets wiped. Without this, VoiceStudio's engine picker finds the
-# install (sidecar_install.get_status reports installed:true from the
-# filesystem alone) but still can't launch it, since
-# engines.cosyvoice_subprocess.own_venv_python() reads this env var to find
-# the venv. The path is deterministic given OMNIVOICE_ENGINES_DIR, so bake it
-# in directly instead of relying on prefs.json surviving.
-ENV OMNIVOICE_COSYVOICE_DIR=/opt/omnivoice_engines/cosyvoice/CosyVoice
-
-COPY gateway/voice_proxy.py gateway/voice_restore.py gateway/voice_prefetch.py /opt/gpu-studio/
-COPY gateway/voice_start.sh /opt/gpu-studio/voice_start.sh
-RUN sed -i 's/\r$//' /opt/gpu-studio/voice_start.sh && chmod 755 /opt/gpu-studio/voice_start.sh
+# Built FROM our own published, currently-running stable image — not the
+# upstream base image Dockerfile.voice itself starts from. CosyVoice 3 is
+# already installed inside this exact digest (same one the live Salad group
+# runs: ghcr.io/hushthesan/gpu-studio:voice resolves to it today). Starting
+# here, instead of re-running build_install_cosyvoice.py from scratch, keeps
+# fp16 as the ONLY functional difference between the two images: no second
+# CosyVoice install, no chance of a different transitive-dependency
+# resolution sneaking in alongside the fp16 change.
+FROM ghcr.io/hushthesan/gpu-studio@sha256:815f8f9ab8acabffb0034d880620f96c2f8ae78182b16a80ab662b83ac243b3c
 
 # --- fp16 benchmark overlay (this image only) -------------------------------
-# Only this image's one line differs from Dockerfile.voice's stable baseline:
-# the sidecar is told to run inference under torch.cuda.amp.autocast(fp16).
-# Confirmed from upstream cosyvoice/cli/model.py (pinned commit
+# The single functional change versus the stable image above: the sidecar is
+# told to run inference under torch.cuda.amp.autocast(fp16). Confirmed from
+# upstream cosyvoice/cli/model.py (pinned commit
 # 074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc): fp16 never changes how weights
 # are loaded (state_dict loads at saved fp32 precision either way, so
 # _qwen_full_precision_load's protection is untouched) — it only toggles
-# autocast at inference, so the baseline image needs no change at all to stay
-# the valid A/B reference. Revert = use Dockerfile.voice's image instead.
+# autocast at inference. Dockerfile.voice and its :voice tag/digest are
+# untouched; reverting means simply using that image instead of this one.
 COPY gateway/cosyvoice_fp16_main.py /app/backend/engines/cosyvoice_subprocess/main.py
 ENV OMNIVOICE_COSYVOICE_FP16=1
-
-HEALTHCHECK NONE
-ENTRYPOINT ["/opt/gpu-studio/voice_start.sh"]
