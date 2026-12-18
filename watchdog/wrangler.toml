@@ -7,3 +7,18 @@ class_name = "Guard"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Guard"]
+
+# Plain-text vars worker.js reads directly (base(), cross-group check). Not
+# secrets - these same identifiers are already public throughout this repo's
+# own scripts and URLs. Declaring them here, instead of only ever setting
+# them via the dashboard/API, is the fix for #1804: a `wrangler deploy` with
+# no [vars] block here silently wiped all three (bindings not declared in
+# this file are reset to nothing on every code deploy, independent of
+# secrets, which wrangler never touches). Without SALAD_GROUP in particular,
+# the guard cannot build its Salad API URL or run its cross-group safety
+# check at all - start_voice.py's own remote-guard-target check caught this
+# immediately, before arming, the first time it happened.
+[vars]
+SALAD_ORG = "midas-voice"
+SALAD_PROJECT = "default"
+SALAD_GROUP = "gpu-voice-manual"
