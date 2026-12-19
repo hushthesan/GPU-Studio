@@ -31,13 +31,39 @@ jobs:
           push: true
           # Separate repository tag/name from both :voice and
           # :voice-fp16-test - this is a different engine (no VoiceStudio
-          # app at all), not a variant of either.
+          # app at all), not a variant of either. Neither existing tag, nor
+          # main, is touched by this workflow.
           tags: ghcr.io/${{ github.repository_owner }}/gpu-studio:voice-v2-minimal
       - name: Disk space after build
         if: always()
         run: df -h
-      - name: Report image size
-        run: docker image inspect ghcr.io/${{ github.repository_owner }}/gpu-studio:voice-v2-minimal --format '{{.Size}}' | awk '{printf "Image size: %.2f GB\n", $1/1e9}'
+
+      - name: Compressed image size vs. the V1 stable image (real registry sizes, not just local)
+        env:
+          V1_IMAGE: hushthesan/gpu-studio
+          V1_DIGEST: sha256:815f8f9ab8acabffb0034d880620f96c2f8ae78182b16a80ab662b83ac243b3c
+        run: |
+          set -eu
+          size_of() {
+            local repo="$1" ref="$2"
+            local token manifest
+            token=$(curl -s "https://ghcr.io/token?scope=repository:${repo}:pull&service=ghcr.io" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+            manifest=$(curl -s -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${repo}/manifests/${ref}")
+            if echo "$manifest" | python3 -c 'import sys,json;d=json.load(sys.stdin);sys.exit(0 if "manifests" in d else 1)'; then
+              local amd64_digest
+              amd64_digest=$(echo "$manifest" | python3 -c 'import sys,json;d=json.load(sys.stdin);print([m["digest"] for m in d["manifests"] if m.get("platform",{}).get("architecture")=="amd64"][0])')
+              manifest=$(curl -s -H "Authorization: Bearer $token" \
+                -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+                "https://ghcr.io/v2/${repo}/manifests/${amd64_digest}")
+            fi
+            echo "$manifest" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(sum(l["size"] for l in d["layers"]))'
+          }
+          v1_bytes=$(size_of "$V1_IMAGE" "$V1_DIGEST")
+          v2_bytes=$(size_of "${{ github.repository_owner }}/gpu-studio" "voice-v2-minimal")
+          python3 -c "v1=$v1_bytes; v2=$v2_bytes; print(f'V1 (stable, VoiceStudio + CosyVoice): {v1/1e9:.2f} GB compressed'); print(f'V2 (minimal, CosyVoice only): {v2/1e9:.2f} GB compressed'); print(f'Reduction: {(1 - v2/v1)*100:.1f}%')"
+
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
@@ -67,6 +93,7 @@ jobs:
           done
           echo "Secret scan did not complete cleanly after 6 attempts (all transient/analysis errors)"
           exit 1
+
       - name: Verify the VoiceStudio app is genuinely absent, and the engine + API are present
         run: |
           docker run --rm --entrypoint sh \
@@ -77,18 +104,77 @@ jobs:
               test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3
               test -f /opt/gpu-studio/cosyvoice_api.py
               test -f /opt/gpu-studio/cosyvoice_main.py'
-      - name: Smoke test the HTTP API without a GPU (health + auth, no generation)
+
+      - name: Python / PyTorch / CUDA library compatibility (no GPU needed to import)
         run: |
+          docker run --rm --entrypoint sh \
+            ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
+            -c '
+              python3 -c "import sys; print(\"system python3:\", sys.version)"
+              /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print(\"torch:\", torch.__version__); print(\"torch built for CUDA:\", torch.version.cuda); print(\"torch.cuda.is_available() (no GPU on this runner, expect False):\", torch.cuda.is_available())"'
+
+      - name: CosyVoice 3 weights presence and integrity (non-zero size + checksums logged)
+        run: |
+          docker run --rm --entrypoint sh \
+            ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
+            -c '
+              set -eu
+              dir=/opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B
+              test -f "$dir/cosyvoice3.yaml"
+              for f in "$dir"/*.pt "$dir"/*.yaml "$dir"/*.onnx; do
+                [ -e "$f" ] || continue
+                size=$(stat -c%s "$f")
+                if [ "$size" -eq 0 ]; then echo "FATAL: $f is empty" >&2; exit 1; fi
+                sha256sum "$f"
+              done'
+
+      - name: FP16 toggle actually reaches the container (default off, overridable, no rebuild)
+        run: |
+          IMAGE=ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
+          default=$(docker run --rm --entrypoint sh "$IMAGE" -c 'echo "$OMNIVOICE_COSYVOICE_FP16"')
+          test "$default" = "0"
+          toggled=$(docker run --rm -e OMNIVOICE_COSYVOICE_FP16=1 --entrypoint sh "$IMAGE" -c 'echo "$OMNIVOICE_COSYVOICE_FP16"')
+          test "$toggled" = "1"
+          docker run --rm --entrypoint sh "$IMAGE" -c 'grep -q "OMNIVOICE_COSYVOICE_FP16" /opt/gpu-studio/cosyvoice_main.py'
+          echo "FP16 toggle confirmed: default off, overridable at runtime, without a rebuild."
+
+      - name: Async job queue end-to-end with a simulated (non-GPU) sidecar, plus auth checks
+        run: |
+          set -eu
+          IMAGE=ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
           docker run -d --rm --name v2-smoke -p 3900:3900 \
+            -v "$PWD/tests/fixtures/fake_cosyvoice_sidecar.py:/tests/fake_sidecar.py:ro" \
             -e OMNIVOICE_API_KEY=ci-smoke-test-key-not-a-secret \
-            ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }}
+            -e OMNIVOICE_COSYVOICE_SIDECAR=/tests/fake_sidecar.py \
+            -e OMNIVOICE_COSYVOICE_VENV_PYTHON=/usr/bin/python3 \
+            "$IMAGE"
           for i in $(seq 1 15); do
             if curl -fsS http://127.0.0.1:3900/health; then break; fi
             sleep 2
           done
           curl -fsS http://127.0.0.1:3900/health
-          # No bearer token: must be rejected, not silently accepted.
+
+          # Unauthenticated requests must be rejected, not silently accepted.
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/v1/jobs/does-not-exist)
           test "$status" = "401"
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3900/v1/generate -d '{"text":"x"}')
+          test "$status" = "401"
+
+          # Authenticated: submit a simulated job and follow it to completion.
+          job_id=$(curl -fsS -X POST http://127.0.0.1:3900/v1/generate \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret" \
+            -H "Content-Type: application/json" \
+            -d '{"text":"ceci est un test simule"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["job_id"])')
+          echo "job_id=$job_id"
+          state="queued"
+          for i in $(seq 1 15); do
+            resp=$(curl -fsS http://127.0.0.1:3900/v1/jobs/$job_id -H "Authorization: Bearer ci-smoke-test-key-not-a-secret")
+            echo "$resp"
+            state=$(echo "$resp" | python3 -c 'import sys,json;print(json.load(sys.stdin)["state"])')
+            if [ "$state" = "done" ] || [ "$state" = "error" ]; then break; fi
+            sleep 1
+          done
+          test "$state" = "done"
+
           docker logs v2-smoke || true
           docker stop v2-smoke
