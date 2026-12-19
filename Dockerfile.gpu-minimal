@@ -1,0 +1,66 @@
+# GPU-Studio V2 - minimal GPU compute worker (no VoiceStudio UI/app).
+#
+# Builder stage is IDENTICAL to Dockerfile.voice's install step, on purpose:
+# CosyVoice 3's one-click installer is driven through VoiceStudio's own
+# backend HTTP API (build_install_cosyvoice.py), so that backend must still
+# run during the BUILD. What it produces - /opt/omnivoice_engines (the
+# CosyVoice checkout, its own venv, and the model weights, all already
+# isolated from VoiceStudio's own app code under /app) - is the only thing
+# the final stage needs. Nothing under /app is copied into the final image.
+FROM ghcr.io/debpalash/voicestudio@sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99 AS builder
+RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
+ENV OMNIVOICE_ENGINES_DIR=/opt/omnivoice_engines
+COPY gateway/build_install_cosyvoice.py /opt/gpu-studio/build_install_cosyvoice.py
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    OMNIVOICE_DATA_DIR=/tmp/cosyvoice-build-data \
+    OMNIVOICE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+    python3 /opt/gpu-studio/build_install_cosyvoice.py \
+    && rm -rf /tmp/cosyvoice-build-data
+# Confirmed from the existing fp16-test workflow's own verification step
+# (.github/workflows/voice-fp16-test.yml): the venv lives inside the
+# checkout itself, at CosyVoice/.venv - not a sibling of it. Asserted here
+# too so a future installer change fails the build loudly instead of
+# silently shipping a final image with no interpreter able to run the
+# sidecar.
+RUN test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 \
+    || (echo "FATAL: CosyVoice venv not found where expected" && exit 1)
+
+# --- final stage: no VoiceStudio app, no Node, no frontend ------------------
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
+
+# The CosyVoice venv's own site-packages carry the full ML stack (torch,
+# etc.) already matched to the interpreter that built it. Copying that exact
+# interpreter (rather than installing some other Python and hoping the ABI
+# matches) avoids guessing a version: it is binary-identical to what the
+# venv was created with.
+COPY --from=builder /usr/bin/python3* /usr/bin/
+COPY --from=builder /usr/lib/python3* /usr/lib/
+COPY --from=builder /usr/lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu
+COPY --from=builder /opt/omnivoice_engines /opt/omnivoice_engines
+
+ENV OMNIVOICE_COSYVOICE_DIR=/opt/omnivoice_engines/cosyvoice/CosyVoice
+ENV OMNIVOICE_COSYVOICE_VENV_PYTHON=/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3
+ENV OMNIVOICE_COSYVOICE_SIDECAR=/opt/gpu-studio/cosyvoice_main.py
+# Toggle without rebuilding: set to 1 at the Salad group level for the fp16
+# benchmark, 0 (default) for the fp32 baseline. Confirmed from upstream
+# cosyvoice/cli/model.py: this only gates torch.cuda.amp.autocast at
+# inference, never how weights are loaded.
+ENV OMNIVOICE_COSYVOICE_FP16=0
+ENV PORT=3900
+
+COPY gateway/cosyvoice_fp16_main.py /opt/gpu-studio/cosyvoice_main.py
+COPY gateway/cosyvoice_api.py /opt/gpu-studio/cosyvoice_api.py
+
+# Build-time smoke test (no GPU needed): confirms the copied interpreter
+# runs and can at least import the stdlib/this file without a GPU present.
+# It is NOT a full model-load test (that needs a GPU and the real weights'
+# first CUDA call) - just proof the final stage's filesystem is coherent
+# before any Salad/GPU cost is spent.
+RUN python3 -c "import sys; print('python3 OK:', sys.version)"
+RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('venv torch OK:', torch.__version__)"
+RUN test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
+    || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
+
+EXPOSE 3900
+HEALTHCHECK NONE
+ENTRYPOINT ["python3", "/opt/gpu-studio/cosyvoice_api.py"]
