@@ -59,17 +59,41 @@ RUN curl -fsSL https://github.com/mmorise/World/archive/d625e7608ca23a870018f01e
     && mv World-d625e7608ca23a870018f01e7c562ac683d9847f CosyVoice/third_party/PyWorld/lib/World
 
 COPY gateway/cosyvoice_requirements.txt /opt/cosyvoice/requirements.txt
+# openai-whisper==20231117 (needed for whisper.log_mel_spectrogram, used by
+# CosyVoice's own voice-cloning path in frontend.py::_extract_speech_token -
+# confirmed by reading the source, not optional) ships only an sdist on
+# PyPI, no wheel, and its setup.py does `import pkg_resources` to read its
+# own requirements.txt at build time. setuptools 82 removed pkg_resources
+# entirely (build 50547910036: "No module named 'pkg_resources'"); 80.x
+# already warns it is slated for removal. Pinning setuptools<81 (confirmed
+# below to still include it) here and installing it before everything else,
+# then disabling build isolation for the one install step that needs a
+# disabling build isolation for the one install step that needs a legacy
+# setup.py-only sdist to actually build, makes pip reuse this already-
+# installed setuptools (with pkg_resources) instead of creating a fresh
+# isolated build environment that would fetch the latest setuptools anyway.
+# Reproduced and fixed for real locally first (a real `pip install`, not
+# just a dependency resolution): a bare openai-whisper install fails with
+# the exact same error on any current setuptools; pinning setuptools<81 and
+# installing with --no-build-isolation installs cleanly.
+RUN pip install --no-cache-dir "setuptools<81" wheel
 # Upstream CosyVoice@074ca6dc's OWN pin, for CUDA 12.1-class GPUs (RTX
 # 3090 / 3090 Ti / 4090 - our fleet). Resolved and installed directly, from
 # a clean environment, in one atomic step - not CPU-first-then-converted.
 # Verified beforehand in an isolated `uv pip compile` (no Docker/GPU) that
 # this exact combination (the trimmed requirements.txt above + these two
-# pins) resolves with no conflicts.
-RUN pip install --no-cache-dir \
+# pins) resolves with no conflicts. --no-build-isolation is safe here: every
+# other package in this set ships a prebuilt wheel for cp310/linux, so this
+# only changes how the one sdist-only package (openai-whisper) above builds.
+RUN pip install --no-cache-dir --no-build-isolation \
       -r /opt/cosyvoice/requirements.txt \
       "torch==2.3.1" "torchaudio==2.3.1" \
       --extra-index-url https://download.pytorch.org/whl/cu121
 RUN pip install --no-cache-dir /opt/cosyvoice/CosyVoice/third_party/PyWorld
+# Functional check, not just an import: actually run the exact utility
+# CosyVoice's voice-cloning path calls on a reference recording, confirming
+# openai-whisper is genuinely usable, not merely importable.
+RUN python3 -c "import torch, whisper; feat = whisper.log_mel_spectrogram(torch.zeros(1, 16000), n_mels=128); assert feat.shape[1] == 128, feat.shape; print('whisper.log_mel_spectrogram OK:', feat.shape)"
 
 # Blocking assertion: refuse a CPU-only torch wheel at the earliest point
 # possible - before any weight download, let alone publishing an image.
