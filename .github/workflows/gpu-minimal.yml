@@ -5,16 +5,88 @@ permissions:
   contents: read
   packages: write
 jobs:
-  image:
+  # Section 3 of the plan: validate everything BEFORE downloading the ~9.8 GB
+  # of CosyVoice 3 weights. Builds only the Dockerfile's "deps" stage - same
+  # Dockerfile, same base, same dependency set the full build uses later,
+  # not a separate copy of either.
+  prevalidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.ref == 'refs/heads/v2-dev'
+    outputs:
+      cache_ref: ${{ steps.vars.outputs.cache_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: vars
+        run: echo "cache_ref=ghcr.io/${{ github.repository_owner }}/gpu-studio:v2-buildcache" >> "$GITHUB_OUTPUT"
+      - name: Dockerfile syntax check (every non-continuation line is a real instruction)
+        run: |
+          python3 - <<'PY'
+          instructions = {'FROM','RUN','CMD','LABEL','MAINTAINER','EXPOSE','ENV','ADD','COPY',
+                           'ENTRYPOINT','VOLUME','USER','WORKDIR','ARG','ONBUILD','STOPSIGNAL','HEALTHCHECK','SHELL'}
+          lines = open('Dockerfile.gpu-minimal', encoding='utf-8').read().split('\n')
+          cont = False
+          errors = []
+          for i, raw in enumerate(lines, 1):
+              stripped = raw.strip()
+              if cont:
+                  cont = stripped.endswith('\\')
+                  continue
+              if not stripped or stripped.startswith('#'):
+                  continue
+              word = stripped.split(None, 1)[0].upper()
+              if word not in instructions:
+                  errors.append((i, raw))
+              cont = stripped.endswith('\\')
+          if errors:
+              for i, l in errors:
+                  print(f'Line {i}: unexpected start -> {l[:100]}')
+              raise SystemExit(1)
+          print('Dockerfile.gpu-minimal: every line starts with a valid instruction.')
+          PY
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the deps stage only (no weights, no GPU)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.gpu-minimal
+          target: deps
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/gpu-studio:v2-deps-check
+          cache-from: type=registry,ref=${{ steps.vars.outputs.cache_ref }}
+          cache-to: type=registry,ref=${{ steps.vars.outputs.cache_ref }},mode=max
+      - name: Full dependency/import verification against the built deps image
+        run: |
+          set -eu
+          IMAGE=ghcr.io/${{ github.repository_owner }}/gpu-studio:v2-deps-check
+          docker run --rm --entrypoint sh "$IMAGE" -c '
+            set -e
+            echo "--- python3 (full stdlib) ---"
+            python3 -c "import encodings, sys; print(sys.version)"
+            echo "--- torch (must be a CUDA build, never +cpu) ---"
+            python3 -c "import torch, sys; print(\"torch:\", torch.__version__); print(\"torch CUDA:\", torch.version.cuda); sys.exit(1) if (torch.version.cuda is None or \"+cpu\" in torch.__version__) else None"
+            echo "--- torchaudio (must match torch build, never +cpu) ---"
+            python3 -c "import torchaudio, sys; print(\"torchaudio:\", torchaudio.__version__); sys.exit(1) if \"+cpu\" in torchaudio.__version__ else None"
+            echo "--- CosyVoice package import (no weights needed) ---"
+            python3 -c "import sys; sys.path[:0] = [\"/opt/cosyvoice/CosyVoice\", \"/opt/cosyvoice/CosyVoice/third_party/Matcha-TTS\"]; from cosyvoice.cli.cosyvoice import AutoModel; import cosyvoice.dataset.processor; import matcha.utils; print(\"CosyVoice imports OK\")"
+          '
+      - name: No weights were downloaded at this stage (prevalidation must stay light)
+        run: |
+          docker run --rm --entrypoint sh ghcr.io/${{ github.repository_owner }}/gpu-studio:v2-deps-check \
+            -c 'test ! -d /opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B'
+
+  # Section 4: only once prevalidate has actually succeeded (job dependency,
+  # not just a convention) does the full build run - same Dockerfile/base/
+  # deps, continuing on to weights + our API, pushed under its own tag.
+  build:
+    needs: prevalidate
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # Dockerfile.gpu-minimal, gateway/cosyvoice_api.py and the test fixture
-    # this workflow depends on exist only on v2-dev - main never gets the
-    # V2 code itself, only this one workflow file (so GitHub discovers a
-    # workflow_dispatch workflow at all; it only scans the default branch
-    # for those). Guard the job itself too, so even if someone picks a
-    # different branch from the "Run workflow" dropdown, it skips cleanly
-    # instead of failing confusingly on files that are not there.
     if: github.ref == 'refs/heads/v2-dev'
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +108,11 @@ jobs:
         with:
           context: .
           file: Dockerfile.gpu-minimal
+          target: final
           push: true
-          # Separate repository tag/name from both :voice and
-          # :voice-fp16-test - this is a different engine (no VoiceStudio
-          # app at all), not a variant of either. Neither existing tag, nor
-          # main, is touched by this workflow.
           tags: ghcr.io/${{ github.repository_owner }}/gpu-studio:voice-v2-minimal
+          cache-from: type=registry,ref=${{ needs.prevalidate.outputs.cache_ref }}
+          cache-to: type=registry,ref=${{ needs.prevalidate.outputs.cache_ref }},mode=max
       - name: Disk space after build
         if: always()
         run: df -h
@@ -108,19 +179,19 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
             -c 'set -eux
               test ! -d /app
-              test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml
-              test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3
+              test -f /opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml
+              test -x /opt/cosyvoice-venv/bin/python3
               test -f /opt/gpu-studio/cosyvoice_api.py
               test -f /opt/gpu-studio/cosyvoice_main.py'
 
-      - name: Python / PyTorch / CUDA library compatibility, and the CPU-wheel block (no GPU needed to import)
+      - name: Python / PyTorch / Torchaudio / CUDA compatibility, and the CPU-wheel block (no GPU needed to import)
         run: |
           docker run --rm --entrypoint sh \
             ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
             -c '
               set -e
               python3 -c "import encodings, sys; print(\"system python3 (full stdlib):\", sys.version)"
-              /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch, sys; print(\"torch:\", torch.__version__); print(\"torch built for CUDA:\", torch.version.cuda); print(\"torch.cuda.is_available() (no GPU on this runner, expect False):\", torch.cuda.is_available()); sys.exit(1) if (torch.version.cuda is None or \"+cpu\" in torch.__version__) else None"'
+              python3 -c "import torch, torchaudio, sys; print(\"torch:\", torch.__version__); print(\"torch built for CUDA:\", torch.version.cuda); print(\"torchaudio:\", torchaudio.__version__); print(\"torch.cuda.is_available() (no GPU on this runner, expect False):\", torch.cuda.is_available()); sys.exit(1) if (torch.version.cuda is None or \"+cpu\" in torch.__version__ or \"+cpu\" in torchaudio.__version__) else None"'
 
       - name: CosyVoice 3 weights presence and integrity (non-zero size + checksums logged)
         run: |
@@ -128,7 +199,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
             -c '
               set -eu
-              dir=/opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B
+              dir=/opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B
               test -f "$dir/cosyvoice3.yaml"
               for f in "$dir"/*.pt "$dir"/*.yaml "$dir"/*.onnx; do
                 [ -e "$f" ] || continue

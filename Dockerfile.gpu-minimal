@@ -1,93 +1,93 @@
 # GPU-Studio V2 - minimal GPU compute worker (no VoiceStudio UI/app).
 #
-# Builder stage is IDENTICAL to Dockerfile.voice's install step, on purpose:
-# CosyVoice 3's one-click installer is driven through VoiceStudio's own
-# backend HTTP API (build_install_cosyvoice.py), so that backend must still
-# run during the BUILD. What it produces - /opt/omnivoice_engines (the
-# CosyVoice checkout, its own venv, and the model weights, all already
-# isolated from VoiceStudio's own app code under /app) - is the only thing
-# the final stage needs. Nothing under /app is copied into the final image.
-FROM ghcr.io/debpalash/voicestudio@sha256:84ceb32078bc2f6bb74940c8452ad5affcad60ad14985464f3d99bb893046a99 AS builder
-RUN python3 -m pip install --no-cache-dir 'aiohttp>=3.10,<4'
-ENV OMNIVOICE_ENGINES_DIR=/opt/omnivoice_engines
-COPY gateway/build_install_cosyvoice.py /opt/gpu-studio/build_install_cosyvoice.py
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    OMNIVOICE_DATA_DIR=/tmp/cosyvoice-build-data \
-    OMNIVOICE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
-    python3 /opt/gpu-studio/build_install_cosyvoice.py \
-    && rm -rf /tmp/cosyvoice-build-data
-# Confirmed from the existing fp16-test workflow's own verification step
-# (.github/workflows/voice-fp16-test.yml): the venv lives inside the
-# checkout itself, at CosyVoice/.venv - not a sibling of it. Asserted here
-# too so a future installer change fails the build loudly instead of
-# silently shipping a final image with no interpreter able to run the
-# sidecar.
-RUN test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 \
-    || (echo "FATAL: CosyVoice venv not found where expected" && exit 1)
-# Confirmed the same way: the existing fp16-test workflow's verify step
-# already greps this exact directory's main.py successfully in a real build.
-# requirements.txt is its sibling (services/sidecar_install.py's own
-# _COSYVOICE_REQUIREMENTS path) - needed below to re-resolve the full
-# dependency set together with the forced CUDA pins.
-RUN test -f /app/backend/engines/cosyvoice_subprocess/requirements.txt \
-    || (echo "FATAL: CosyVoice requirements.txt not found where expected" && exit 1)
-
-# VoiceStudio's own installer picks the torch build (+cu128 vs +cpu) by
-# PROBING THIS BUILD HOST for a GPU (core.device_caps / services.sidecar_install
-# _host_family()) - it cannot be told "target CUDA anyway" through any env
-# var, because that probe explicitly refuses to "invent hardware" that is not
-# actually present. A GitHub Actions runner has no GPU, so the one-click
-# install always lands on the +cpu wheel pair here, regardless of where the
-# image will actually run. Detected after the first real build (run
-# 50502945360): torch==2.7.0+cpu.
+# Rebuilt from scratch (previous 4 build attempts all failed - see commit
+# history): no longer starts from a CPU-resolved environment and tries to
+# convert it, and no longer depends on VoiceStudio's own base image or
+# one-click installer at all. CosyVoice 3 and its CUDA-enabled PyTorch are
+# installed directly, once, in a clean environment, exactly like the
+# isolated `uv pip compile` resolution this was verified against before
+# ever touching CI again.
 #
-# Fixing this by installing just the two packages on top of the existing
-# (CPU-resolved) venv failed differently (run 50512623068: uv reported a
-# conflict between our torch==2.7.0+cu128/torchaudio==2.7.0+cu128 pins and
-# torchaudio==2.10.0). Verified in an isolated `uv pip compile` outside this
-# build (no GPU/Docker needed - pure dependency resolution against the real
-# indexes): torch==2.7.0+cu128 and torchaudio==2.7.0+cu128 DO both exist and
-# resolve cleanly together - the conflict only appeared because that fix-up
-# re-resolved just those two packages against an environment already pinned
-# by the first (CPU) install pass. Re-resolving the FULL requirement set
-# (CosyVoice's own requirements.txt, still present in this builder stage
-# under /app, plus the forced CUDA pins) in one atomic install - exactly
-# what the isolated test did - avoids that incremental-resolution conflict
-# entirely.
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    VENV=/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv; \
-    cuda_tag=$("$VENV/bin/python3" -c "import torch; print(torch.version.cuda)"); \
-    if [ "$cuda_tag" = "None" ]; then \
-      echo "CosyVoice venv got a CPU-only torch (build host has no GPU) — forcing the cu128 build"; \
-      uv pip install --python "$VENV/bin/python3" --no-cache \
-        -r /app/backend/engines/cosyvoice_subprocess/requirements.txt \
-        "torch==2.7.0+cu128" "torchaudio==2.7.0+cu128" \
-        --extra-index-url https://download.pytorch.org/whl/cu128; \
-    fi
-# Blocking assertion (per explicit requirement): never publish an image
-# whose CosyVoice torch has no CUDA build, whatever path got us here.
-# One logical line - a Dockerfile RUN only continues across a line break
-# that ends in a trailing backslash; a bare multi-line quoted string (the
-# previous version of this check) splits into separate instructions, and
-# the second line was read as "import ..." (run 50507104694).
-RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('torch is CUDA-enabled:', torch.__version__, '/ built for CUDA', torch.version.cuda); assert torch.version.cuda is not None and '+cpu' not in torch.__version__, 'FATAL: CosyVoice venv torch is CPU-only: ' + torch.__version__"
+# Four named stages, matching the four build phases this was planned in:
+#   base    - OS, Python 3.10 (Ubuntu 22.04's own default python3), build
+#             tools. No CosyVoice-specific anything yet.
+#   deps    - CosyVoice 3's source + its CUDA-enabled dependencies, fully
+#             resolved and installed. No model weights. This is the stage a
+#             pre-validation CI run builds and checks (--target deps) -
+#             everything in sections 3 of the plan happens by the time this
+#             stage builds successfully, with no GPU and no multi-GB weight
+#             download.
+#   weights - CosyVoice 3's model weights (the ~9.8 GB download), added on
+#             top of the already-verified deps stage.
+#   final   - our async API + the sidecar launcher, ENTRYPOINT.
+# The full build (--target final, the default) is only ever run once the
+# deps stage has already built and passed its own checks - same Dockerfile,
+# same base, same dependency set in both cases, not a parallel copy of it.
 
-# --- final stage: no VoiceStudio app, no Node, no frontend ------------------
-FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
+FROM nvidia/cuda:12.1.1-runtime-ubuntu22.04 AS base
+# python3 here is Ubuntu 22.04's own default - already 3.10, the exact
+# version CosyVoice's own installer has always targeted (VoiceStudio's spec:
+# venv_args=("--python", "3.10")) - no version guessing, no cross-image
+# interpreter copying (the root cause of the earlier "No module named
+# 'encodings'" failure).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-venv python3-pip \
+      build-essential g++ \
+      libsndfile1 ffmpeg \
+      ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/cosyvoice-venv
+ENV PATH="/opt/cosyvoice-venv/bin:${PATH}"
+RUN pip install --no-cache-dir -U pip
 
-# The first real build (run 50502945360) failed at container start with
-# "ModuleNotFoundError: No module named 'encodings'" - a selective glob copy
-# of just /usr/bin/python3* and /usr/lib/python3* missed part of this
-# interpreter's real install layout. Copying the whole /usr tree (which does
-# NOT include the ~11 GB of ML weights/wheels - those live under
-# /opt/omnivoice_engines, copied separately below, and are the actual size
-# difference vs. the full VoiceStudio image) trades a little extra size for
-# certainty: it cannot be missing stdlib files, because nothing is excluded.
-COPY --from=builder /usr /usr
-COPY --from=builder /opt/omnivoice_engines /opt/omnivoice_engines
+# --- deps: CosyVoice 3 source + CUDA-enabled dependencies, no weights ------
+FROM base AS deps
+WORKDIR /opt/cosyvoice
 
-ENV OMNIVOICE_COSYVOICE_DIR=/opt/omnivoice_engines/cosyvoice/CosyVoice
-ENV OMNIVOICE_COSYVOICE_VENV_PYTHON=/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3
+# Same reviewed commit VoiceStudio's own installer uses, fetched directly
+# from upstream - no VoiceStudio image/backend needed to drive an installer.
+RUN curl -fsSL https://github.com/FunAudioLLM/CosyVoice/archive/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc.tar.gz | tar xz \
+    && mv CosyVoice-074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc CosyVoice
+RUN curl -fsSL https://github.com/shivammehta25/Matcha-TTS/archive/dd9105b34bf2be2230f4aa1e4769fb586a3c824e.tar.gz | tar xz \
+    && mv Matcha-TTS-dd9105b34bf2be2230f4aa1e4769fb586a3c824e CosyVoice/third_party/Matcha-TTS
+RUN curl -fsSL https://github.com/JeremyCCHsu/Python-Wrapper-for-World-Vocoder/archive/f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c.tar.gz | tar xz \
+    && mv Python-Wrapper-for-World-Vocoder-f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c CosyVoice/third_party/PyWorld
+RUN curl -fsSL https://github.com/mmorise/World/archive/d625e7608ca23a870018f01e7c562ac683d9847f.tar.gz | tar xz \
+    && rm -rf CosyVoice/third_party/PyWorld/lib/World \
+    && mv World-d625e7608ca23a870018f01e7c562ac683d9847f CosyVoice/third_party/PyWorld/lib/World
+
+COPY gateway/cosyvoice_requirements.txt /opt/cosyvoice/requirements.txt
+# Upstream CosyVoice@074ca6dc's OWN pin, for CUDA 12.1-class GPUs (RTX
+# 3090 / 3090 Ti / 4090 - our fleet). Resolved and installed directly, from
+# a clean environment, in one atomic step - not CPU-first-then-converted.
+# Verified beforehand in an isolated `uv pip compile` (no Docker/GPU) that
+# this exact combination (the trimmed requirements.txt above + these two
+# pins) resolves with no conflicts.
+RUN pip install --no-cache-dir \
+      -r /opt/cosyvoice/requirements.txt \
+      "torch==2.3.1" "torchaudio==2.3.1" \
+      --extra-index-url https://download.pytorch.org/whl/cu121
+RUN pip install --no-cache-dir /opt/cosyvoice/CosyVoice/third_party/PyWorld
+
+# Blocking assertion: refuse a CPU-only torch wheel at the earliest point
+# possible - before any weight download, let alone publishing an image.
+RUN python3 -c "import torch; print('torch:', torch.__version__, '/ CUDA', torch.version.cuda); assert torch.version.cuda is not None and '+cpu' not in torch.__version__, 'FATAL: torch is CPU-only: ' + torch.__version__"
+# CosyVoice's own package import, exactly as VoiceStudio's installer probes
+# it (its SidecarSpec.probe_code) - proves the source + deps are wired
+# together correctly. No weights are needed: AutoModel is a class import,
+# not an instantiation.
+RUN python3 -c "import sys; sys.path[:0] = ['/opt/cosyvoice/CosyVoice', '/opt/cosyvoice/CosyVoice/third_party/Matcha-TTS']; from cosyvoice.cli.cosyvoice import AutoModel; import cosyvoice.dataset.processor; import matcha.utils; print('CosyVoice imports OK')"
+
+# --- weights: add the ~9.8 GB CosyVoice 3 model, only once deps passed ----
+FROM deps AS weights
+RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='FunAudioLLM/Fun-CosyVoice3-0.5B-2512', revision='29e01c4e8d000f4bcd70751be16fa94bf3d85a18', local_dir='/opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B')"
+RUN test -f /opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
+    || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
+
+# --- final: our async API + sidecar, ENTRYPOINT ----------------------------
+FROM weights AS final
+ENV OMNIVOICE_COSYVOICE_DIR=/opt/cosyvoice/CosyVoice
+ENV OMNIVOICE_COSYVOICE_VENV_PYTHON=/opt/cosyvoice-venv/bin/python3
 ENV OMNIVOICE_COSYVOICE_SIDECAR=/opt/gpu-studio/cosyvoice_main.py
 # Toggle without rebuilding: set to 1 at the Salad group level for the fp16
 # benchmark, 0 (default) for the fp32 baseline. Confirmed from upstream
@@ -99,19 +99,6 @@ ENV PORT=3900
 COPY gateway/cosyvoice_fp16_main.py /opt/gpu-studio/cosyvoice_main.py
 COPY gateway/cosyvoice_api.py /opt/gpu-studio/cosyvoice_api.py
 
-# Build-time smoke test (no GPU needed): confirms the copied interpreter
-# runs and can at least import the stdlib/this file without a GPU present.
-# It is NOT a full model-load test (that needs a GPU and the real weights'
-# first CUDA call) - just proof the final stage's filesystem is coherent
-# before any Salad/GPU cost is spent.
-RUN python3 -c "import encodings, sys; print('python3 OK:', sys.version)"
-# Blocking assertion, repeated here (not just in the builder stage): this is
-# the stage that actually gets pushed, so this is the check that genuinely
-# gates publication. Never ship an image whose CosyVoice torch is CPU-only.
-RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('venv torch OK (CUDA build):', torch.__version__, '/ CUDA', torch.version.cuda); assert torch.version.cuda is not None and '+cpu' not in torch.__version__, 'FATAL: final image CosyVoice torch is CPU-only: ' + torch.__version__"
-RUN test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
-    || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
-
 EXPOSE 3900
 HEALTHCHECK NONE
-ENTRYPOINT ["python3", "/opt/gpu-studio/cosyvoice_api.py"]
+ENTRYPOINT ["/opt/cosyvoice-venv/bin/python3", "/opt/gpu-studio/cosyvoice_api.py"]

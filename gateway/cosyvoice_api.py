@@ -1,15 +1,15 @@
 """Minimal async generation API for the GPU-Studio V2 engine worker.
 
-Runs in the base image's system Python (NOT the CosyVoice venv). Spawns the
-actual CosyVoice sidecar (cosyvoice_fp16_main.py, launched with the venv's
-own interpreter) as a child process and talks to it with the same
+Runs under the CosyVoice venv's own interpreter (Dockerfile.gpu-minimal's
+ENTRYPOINT) and spawns the sidecar (cosyvoice_fp16_main.py) as a separate
+child process with that same interpreter, talking to it over the
 length-prefixed JSON wire protocol VoiceStudio's own subprocess backend
 uses - this file does not reimplement any CosyVoice logic, only routes HTTP
-requests to that one already-working subprocess.
+requests to that one subprocess.
 
-Deliberately stdlib-only except boto3 (R2 upload) and requests is NOT used
-here: keeps the base image's own pip footprint tiny, since the heavy ML
-stack already lives inside the CosyVoice venv, not here.
+Deliberately stdlib-only (no Flask/FastAPI): this process itself has
+nothing to do with the ML stack, so it needs nothing beyond the standard
+library to route requests to the sidecar that does.
 
 Endpoints:
   GET  /health                    - liveness, no auth
@@ -36,8 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 API_KEY = os.environ.get("OMNIVOICE_API_KEY", "")
-VENV_PYTHON = os.environ.get("OMNIVOICE_COSYVOICE_VENV_PYTHON",
-                              "/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3")
+VENV_PYTHON = os.environ.get("OMNIVOICE_COSYVOICE_VENV_PYTHON", "/opt/cosyvoice-venv/bin/python3")
 SIDECAR_SCRIPT = os.environ.get("OMNIVOICE_COSYVOICE_SIDECAR", "/opt/gpu-studio/cosyvoice_main.py")
 PORT = int(os.environ.get("PORT", "3900"))
 
