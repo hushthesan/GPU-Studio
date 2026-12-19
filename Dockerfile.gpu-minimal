@@ -46,13 +46,11 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     fi
 # Blocking assertion (per explicit requirement): never publish an image
 # whose CosyVoice torch has no CUDA build, whatever path got us here.
-RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "
-import torch, sys
-if torch.version.cuda is None or '+cpu' in torch.__version__:
-    print('FATAL: CosyVoice venv torch is CPU-only:', torch.__version__, file=sys.stderr)
-    sys.exit(1)
-print('torch is CUDA-enabled:', torch.__version__, '/ built for CUDA', torch.version.cuda)
-"
+# One logical line - a Dockerfile RUN only continues across a line break
+# that ends in a trailing backslash; a bare multi-line quoted string (the
+# previous version of this check) splits into separate instructions, and
+# the second line was read as "import ..." (run 50507104694).
+RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('torch is CUDA-enabled:', torch.__version__, '/ built for CUDA', torch.version.cuda); assert torch.version.cuda is not None and '+cpu' not in torch.__version__, 'FATAL: CosyVoice venv torch is CPU-only: ' + torch.__version__"
 
 # --- final stage: no VoiceStudio app, no Node, no frontend ------------------
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
@@ -86,21 +84,11 @@ COPY gateway/cosyvoice_api.py /opt/gpu-studio/cosyvoice_api.py
 # It is NOT a full model-load test (that needs a GPU and the real weights'
 # first CUDA call) - just proof the final stage's filesystem is coherent
 # before any Salad/GPU cost is spent.
-RUN python3 -c "
-import encodings  # the exact import that failed in run 50502945360
-import sys
-print('python3 OK:', sys.version)
-"
+RUN python3 -c "import encodings, sys; print('python3 OK:', sys.version)"
 # Blocking assertion, repeated here (not just in the builder stage): this is
 # the stage that actually gets pushed, so this is the check that genuinely
 # gates publication. Never ship an image whose CosyVoice torch is CPU-only.
-RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "
-import torch, sys
-if torch.version.cuda is None or '+cpu' in torch.__version__:
-    print('FATAL: final image CosyVoice torch is CPU-only:', torch.__version__, file=sys.stderr)
-    sys.exit(1)
-print('venv torch OK (CUDA build):', torch.__version__, '/ CUDA', torch.version.cuda)
-"
+RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('venv torch OK (CUDA build):', torch.__version__, '/ CUDA', torch.version.cuda); assert torch.version.cuda is not None and '+cpu' not in torch.__version__, 'FATAL: final image CosyVoice torch is CPU-only: ' + torch.__version__"
 RUN test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
     || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
 
