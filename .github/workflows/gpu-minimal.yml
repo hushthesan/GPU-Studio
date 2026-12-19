@@ -8,6 +8,14 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # Dockerfile.gpu-minimal, gateway/cosyvoice_api.py and the test fixture
+    # this workflow depends on exist only on v2-dev - main never gets the
+    # V2 code itself, only this one workflow file (so GitHub discovers a
+    # workflow_dispatch workflow at all; it only scans the default branch
+    # for those). Guard the job itself too, so even if someone picks a
+    # different branch from the "Run workflow" dropdown, it skips cleanly
+    # instead of failing confusingly on files that are not there.
+    if: github.ref == 'refs/heads/v2-dev'
     steps:
       - uses: actions/checkout@v4
       - name: Free runner disk space
