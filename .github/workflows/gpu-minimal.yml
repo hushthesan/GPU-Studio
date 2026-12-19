@@ -113,13 +113,14 @@ jobs:
               test -f /opt/gpu-studio/cosyvoice_api.py
               test -f /opt/gpu-studio/cosyvoice_main.py'
 
-      - name: Python / PyTorch / CUDA library compatibility (no GPU needed to import)
+      - name: Python / PyTorch / CUDA library compatibility, and the CPU-wheel block (no GPU needed to import)
         run: |
           docker run --rm --entrypoint sh \
             ghcr.io/${{ github.repository_owner }}/gpu-studio@${{ steps.build.outputs.digest }} \
             -c '
-              python3 -c "import sys; print(\"system python3:\", sys.version)"
-              /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print(\"torch:\", torch.__version__); print(\"torch built for CUDA:\", torch.version.cuda); print(\"torch.cuda.is_available() (no GPU on this runner, expect False):\", torch.cuda.is_available())"'
+              set -e
+              python3 -c "import encodings, sys; print(\"system python3 (full stdlib):\", sys.version)"
+              /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch, sys; print(\"torch:\", torch.__version__); print(\"torch built for CUDA:\", torch.version.cuda); print(\"torch.cuda.is_available() (no GPU on this runner, expect False):\", torch.cuda.is_available()); sys.exit(1) if (torch.version.cuda is None or \"+cpu\" in torch.__version__) else None"'
 
       - name: CosyVoice 3 weights presence and integrity (non-zero size + checksums logged)
         run: |

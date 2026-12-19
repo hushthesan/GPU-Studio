@@ -25,17 +25,47 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 RUN test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 \
     || (echo "FATAL: CosyVoice venv not found where expected" && exit 1)
 
+# VoiceStudio's own installer picks the torch build (+cu128 vs +cpu) by
+# PROBING THIS BUILD HOST for a GPU (core.device_caps / services.sidecar_install
+# _host_family()) - it cannot be told "target CUDA anyway" through any env
+# var, because that probe explicitly refuses to "invent hardware" that is not
+# actually present. A GitHub Actions runner has no GPU, so the one-click
+# install always lands on the +cpu wheel pair here, regardless of where the
+# image will actually run. Detected after the first real build (run
+# 50502945360): torch==2.7.0+cpu. Fix it up in place, in this exact venv,
+# to the same 2.7.0 version CosyVoice's own requirements expect - only the
+# build tag changes, not the pinned version.
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    VENV=/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv; \
+    cuda_tag=$("$VENV/bin/python3" -c "import torch; print(torch.version.cuda)"); \
+    if [ "$cuda_tag" = "None" ]; then \
+      echo "CosyVoice venv got a CPU-only torch (build host has no GPU) — forcing the cu128 build"; \
+      uv pip install --python "$VENV/bin/python3" --no-cache \
+        "torch==2.7.0+cu128" "torchaudio==2.7.0+cu128" \
+        --extra-index-url https://download.pytorch.org/whl/cu128; \
+    fi
+# Blocking assertion (per explicit requirement): never publish an image
+# whose CosyVoice torch has no CUDA build, whatever path got us here.
+RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "
+import torch, sys
+if torch.version.cuda is None or '+cpu' in torch.__version__:
+    print('FATAL: CosyVoice venv torch is CPU-only:', torch.__version__, file=sys.stderr)
+    sys.exit(1)
+print('torch is CUDA-enabled:', torch.__version__, '/ built for CUDA', torch.version.cuda)
+"
+
 # --- final stage: no VoiceStudio app, no Node, no frontend ------------------
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
 
-# The CosyVoice venv's own site-packages carry the full ML stack (torch,
-# etc.) already matched to the interpreter that built it. Copying that exact
-# interpreter (rather than installing some other Python and hoping the ABI
-# matches) avoids guessing a version: it is binary-identical to what the
-# venv was created with.
-COPY --from=builder /usr/bin/python3* /usr/bin/
-COPY --from=builder /usr/lib/python3* /usr/lib/
-COPY --from=builder /usr/lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu
+# The first real build (run 50502945360) failed at container start with
+# "ModuleNotFoundError: No module named 'encodings'" - a selective glob copy
+# of just /usr/bin/python3* and /usr/lib/python3* missed part of this
+# interpreter's real install layout. Copying the whole /usr tree (which does
+# NOT include the ~11 GB of ML weights/wheels - those live under
+# /opt/omnivoice_engines, copied separately below, and are the actual size
+# difference vs. the full VoiceStudio image) trades a little extra size for
+# certainty: it cannot be missing stdlib files, because nothing is excluded.
+COPY --from=builder /usr /usr
 COPY --from=builder /opt/omnivoice_engines /opt/omnivoice_engines
 
 ENV OMNIVOICE_COSYVOICE_DIR=/opt/omnivoice_engines/cosyvoice/CosyVoice
@@ -56,8 +86,21 @@ COPY gateway/cosyvoice_api.py /opt/gpu-studio/cosyvoice_api.py
 # It is NOT a full model-load test (that needs a GPU and the real weights'
 # first CUDA call) - just proof the final stage's filesystem is coherent
 # before any Salad/GPU cost is spent.
-RUN python3 -c "import sys; print('python3 OK:', sys.version)"
-RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "import torch; print('venv torch OK:', torch.__version__)"
+RUN python3 -c "
+import encodings  # the exact import that failed in run 50502945360
+import sys
+print('python3 OK:', sys.version)
+"
+# Blocking assertion, repeated here (not just in the builder stage): this is
+# the stage that actually gets pushed, so this is the check that genuinely
+# gates publication. Never ship an image whose CosyVoice torch is CPU-only.
+RUN /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 -c "
+import torch, sys
+if torch.version.cuda is None or '+cpu' in torch.__version__:
+    print('FATAL: final image CosyVoice torch is CPU-only:', torch.__version__, file=sys.stderr)
+    sys.exit(1)
+print('venv torch OK (CUDA build):', torch.__version__, '/ CUDA', torch.version.cuda)
+"
 RUN test -f /opt/omnivoice_engines/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
     || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
 
