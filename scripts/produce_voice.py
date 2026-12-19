@@ -131,9 +131,13 @@ class VoiceSession:
         self.last_generate_at = None
         self.measured_rtf = RTF_ASSUMED_DEFAULT  # recalibrated after every real call; never relaxed below the evening's worst measurement
 
-    def start(self):
-        subprocess.run([sys.executable, str(ROOT / 'scripts' / 'start_voice.py'), '--authorized'],
-                        check=True, timeout=110)
+    def start(self, mode=None, gpu=None):
+        cmd = [sys.executable, str(ROOT / 'scripts' / 'start_voice.py'), '--authorized']
+        if mode:
+            cmd += ['--mode', mode]
+        if gpu:
+            cmd += ['--gpu', gpu]
+        subprocess.run(cmd, check=True, timeout=110)
         self.started = True
 
     def wait_ready(self, deadline_s=3300):
