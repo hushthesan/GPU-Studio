@@ -29,9 +29,11 @@ FROM nvidia/cuda:12.1.1-runtime-ubuntu22.04 AS base
 # version CosyVoice's own installer has always targeted (VoiceStudio's spec:
 # venv_args=("--python", "3.10")) - no version guessing, no cross-image
 # interpreter copying (the root cause of the earlier "No module named
-# 'encodings'" failure).
+# 'encodings'" failure). python3.10-dev provides Python.h, needed to compile
+# PyWorld's C extension (run 50521994843 failed with "Python.h: No such file
+# or directory" without it).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 python3-venv python3-pip \
+      python3 python3-venv python3-pip python3.10-dev \
       build-essential g++ \
       libsndfile1 ffmpeg \
       ca-certificates curl \
