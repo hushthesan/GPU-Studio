@@ -50,8 +50,29 @@ WORKDIR /opt/cosyvoice
 # from upstream - no VoiceStudio image/backend needed to drive an installer.
 RUN curl -fsSL https://github.com/FunAudioLLM/CosyVoice/archive/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc.tar.gz | tar xz \
     && mv CosyVoice-074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc CosyVoice
-RUN curl -fsSL https://github.com/shivammehta25/Matcha-TTS/archive/dd9105b34bf2be2230f4aa1e4769fb586a3c824e.tar.gz | tar xz \
-    && mv Matcha-TTS-dd9105b34bf2be2230f4aa1e4769fb586a3c824e CosyVoice/third_party/Matcha-TTS
+# CosyVoice registers third_party/Matcha-TTS as a git submodule, so its own
+# tarball already contains that path as an EMPTY placeholder directory.
+# `mv Matcha-TTS-<rev> CosyVoice/third_party/Matcha-TTS` therefore moved the
+# extracted repo INSIDE that existing empty directory instead of renaming it
+# onto it (confirmed by reproducing the extraction locally: the placeholder
+# is really there, and plain `mv` onto an existing directory nests the
+# source under it on any POSIX mv) - leaving matcha/__init__.py one level
+# too deep and causing "No module named 'matcha'" (build 50550758333) even
+# though CosyVoice's own package import ran with the right sys.path entry.
+# Fixed by extracting straight into the existing placeholder with
+# --strip-components=1 instead of extracting to a fresh directory and
+# mv-ing it. third_party/PyWorld is NOT one of CosyVoice's submodules (no
+# placeholder exists for it), so its own mv below was never affected; World
+# IS a submodule of PyWorld, which is why that step already rm -rf's the
+# placeholder before moving the real checkout in - the same pattern Matcha
+# needed but was missing.
+RUN mkdir -p CosyVoice/third_party/Matcha-TTS \
+    && curl -fsSL https://github.com/shivammehta25/Matcha-TTS/archive/dd9105b34bf2be2230f4aa1e4769fb586a3c824e.tar.gz \
+       | tar xz --strip-components=1 -C CosyVoice/third_party/Matcha-TTS
+# Fail fast, before any dependency is installed, if the layout is ever wrong
+# again - cheaper than discovering it via a confusing import error later.
+RUN test -f CosyVoice/third_party/Matcha-TTS/matcha/__init__.py \
+    || (echo "FATAL: matcha/__init__.py not found at the expected path" && exit 1)
 RUN curl -fsSL https://github.com/JeremyCCHsu/Python-Wrapper-for-World-Vocoder/archive/f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c.tar.gz | tar xz \
     && mv Python-Wrapper-for-World-Vocoder-f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c CosyVoice/third_party/PyWorld
 RUN curl -fsSL https://github.com/mmorise/World/archive/d625e7608ca23a870018f01e7c562ac683d9847f.tar.gz | tar xz \
