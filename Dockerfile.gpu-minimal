@@ -24,6 +24,13 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # sidecar.
 RUN test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 \
     || (echo "FATAL: CosyVoice venv not found where expected" && exit 1)
+# Confirmed the same way: the existing fp16-test workflow's verify step
+# already greps this exact directory's main.py successfully in a real build.
+# requirements.txt is its sibling (services/sidecar_install.py's own
+# _COSYVOICE_REQUIREMENTS path) - needed below to re-resolve the full
+# dependency set together with the forced CUDA pins.
+RUN test -f /app/backend/engines/cosyvoice_subprocess/requirements.txt \
+    || (echo "FATAL: CosyVoice requirements.txt not found where expected" && exit 1)
 
 # VoiceStudio's own installer picks the torch build (+cu128 vs +cpu) by
 # PROBING THIS BUILD HOST for a GPU (core.device_caps / services.sidecar_install
@@ -32,15 +39,28 @@ RUN test -x /opt/omnivoice_engines/cosyvoice/CosyVoice/.venv/bin/python3 \
 # actually present. A GitHub Actions runner has no GPU, so the one-click
 # install always lands on the +cpu wheel pair here, regardless of where the
 # image will actually run. Detected after the first real build (run
-# 50502945360): torch==2.7.0+cpu. Fix it up in place, in this exact venv,
-# to the same 2.7.0 version CosyVoice's own requirements expect - only the
-# build tag changes, not the pinned version.
+# 50502945360): torch==2.7.0+cpu.
+#
+# Fixing this by installing just the two packages on top of the existing
+# (CPU-resolved) venv failed differently (run 50512623068: uv reported a
+# conflict between our torch==2.7.0+cu128/torchaudio==2.7.0+cu128 pins and
+# torchaudio==2.10.0). Verified in an isolated `uv pip compile` outside this
+# build (no GPU/Docker needed - pure dependency resolution against the real
+# indexes): torch==2.7.0+cu128 and torchaudio==2.7.0+cu128 DO both exist and
+# resolve cleanly together - the conflict only appeared because that fix-up
+# re-resolved just those two packages against an environment already pinned
+# by the first (CPU) install pass. Re-resolving the FULL requirement set
+# (CosyVoice's own requirements.txt, still present in this builder stage
+# under /app, plus the forced CUDA pins) in one atomic install - exactly
+# what the isolated test did - avoids that incremental-resolution conflict
+# entirely.
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     VENV=/opt/omnivoice_engines/cosyvoice/CosyVoice/.venv; \
     cuda_tag=$("$VENV/bin/python3" -c "import torch; print(torch.version.cuda)"); \
     if [ "$cuda_tag" = "None" ]; then \
       echo "CosyVoice venv got a CPU-only torch (build host has no GPU) — forcing the cu128 build"; \
       uv pip install --python "$VENV/bin/python3" --no-cache \
+        -r /app/backend/engines/cosyvoice_subprocess/requirements.txt \
         "torch==2.7.0+cu128" "torchaudio==2.7.0+cu128" \
         --extra-index-url https://download.pytorch.org/whl/cu128; \
     fi
