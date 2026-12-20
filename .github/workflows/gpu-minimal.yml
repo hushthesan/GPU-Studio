@@ -234,6 +234,12 @@ jobs:
           done
           curl -fsS http://127.0.0.1:3900/health
 
+          # Salad's edge reaches containers over IPv6, not IPv4 (the real cause
+          # of every "Running but /health never answers" failure seen in
+          # manual GPU tests) - fail the build here, for free, rather than
+          # discovering it again on a billed GPU.
+          curl -fsS "http://[::1]:3900/health"
+
           # Unauthenticated requests must be rejected, not silently accepted.
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/v1/jobs/does-not-exist)
           test "$status" = "401"

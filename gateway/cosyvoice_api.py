@@ -26,6 +26,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -178,10 +179,26 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
 
+class DualStackHTTPServer(ThreadingHTTPServer):
+    """Salad's edge routes to containers over IPv6; VoiceStudio's own proxies
+    (gateway/voice_proxy.py, gateway/video_proxy.py) already bind "::" for
+    exactly this reason. ThreadingHTTPServer defaults to AF_INET (IPv4-only),
+    which an IPv6-only edge can never reach - clearing IPV6_V6ONLY keeps it
+    dual-stack so IPv4 callers (e.g. local testing) still work too."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass
+        super().server_bind()
+
+
 def main() -> None:
     if not API_KEY:
         raise SystemExit("OMNIVOICE_API_KEY must be set")
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = DualStackHTTPServer(("::", PORT), Handler)
     print("cosyvoice_api listening on :%d" % PORT, flush=True)
     server.serve_forever()
 

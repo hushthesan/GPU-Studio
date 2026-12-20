@@ -22,6 +22,13 @@
 # third_party/PyWorld from source instead - see Dockerfile.gpu-minimal),
 # wetext (optional Chinese text-normalization path, never imported
 # unconditionally by cosyvoice/cli/frontend.py - confirmed by reading it).
+# tensorboard (training-only: only imported by cosyvoice/bin/train.py and
+# cosyvoice/utils/train_utils.py - confirmed neither is reachable from our
+# inference-only import path (cli/cosyvoice.py, cli/model.py, cli/frontend.py,
+# dataset/processor.py) and that Matcha-TTS's matcha.utils.instantiators,
+# which does transitively need gdown/wget below, only imports the base
+# lightning.pytorch.loggers.Logger class - never TensorBoardLogger, and only
+# instantiates a logger at all from train.py, never from our call path).
 #
 # onnxruntime-gpu (not plain onnxruntime): frontend.py runs the speaker
 # embedding (campplus.onnx) and speech tokenizer through onnxruntime
@@ -52,7 +59,6 @@ pyarrow==18.1.0
 pydantic==2.7.0
 rich==13.7.1
 soundfile==0.12.1
-tensorboard==2.14.0
 transformers==4.51.3
 x-transformers==2.11.24
 gdown==5.1.0

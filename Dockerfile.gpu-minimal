@@ -125,9 +125,23 @@ RUN python3 -c "import torch; print('torch:', torch.__version__, '/ CUDA', torch
 # not an instantiation.
 RUN python3 -c "import sys; sys.path[:0] = ['/opt/cosyvoice/CosyVoice', '/opt/cosyvoice/CosyVoice/third_party/Matcha-TTS']; from cosyvoice.cli.cosyvoice import AutoModel; import cosyvoice.dataset.processor; import matcha.utils; print('CosyVoice imports OK')"
 
-# --- weights: add the ~9.8 GB CosyVoice 3 model, only once deps passed ----
+# --- weights: add only the ~5.42 GB CosyVoice 3 files our sidecar actually
+# loads, only once deps passed -------------------------------------------
+# Confirmed by reading upstream cosyvoice/cli/cosyvoice.py (CosyVoice3.__init__)
+# and cosyvoice/cli/model.py directly: the default load() path (load_jit=False,
+# load_trt=False, the only mode our sidecar ever requests - see
+# cosyvoice_fp16_main.py's AutoModel(...) call, which never passes either flag)
+# only ever opens llm.pt, flow.pt, hift.pt, campplus.onnx,
+# speech_tokenizer_v3.onnx and spk2info.pt (the CosyVoice-BlankEN/ dir plus
+# small config/yaml files). The three excluded files below are each read only
+# by code paths we never call: flow.decoder.estimator.fp32.onnx only by
+# load_trt() (TensorRT engine export - we carry no TensorRT install, see
+# cosyvoice_requirements.txt), speech_tokenizer_v3.batch.onnx is an unused
+# batched variant of speech_tokenizer_v3.onnx, and llm.rl.pt an alternate
+# RL-tuned checkpoint never referenced by CosyVoice3's own load() call.
+# 9.75 GB total on HF -> 5.43 GB downloaded.
 FROM deps AS weights
-RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='FunAudioLLM/Fun-CosyVoice3-0.5B-2512', revision='29e01c4e8d000f4bcd70751be16fa94bf3d85a18', local_dir='/opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B')"
+RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='FunAudioLLM/Fun-CosyVoice3-0.5B-2512', revision='29e01c4e8d000f4bcd70751be16fa94bf3d85a18', local_dir='/opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B', ignore_patterns=['flow.decoder.estimator.fp32.onnx', 'speech_tokenizer_v3.batch.onnx', 'llm.rl.pt'])"
 RUN test -f /opt/cosyvoice/CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/cosyvoice3.yaml \
     || (echo "FATAL: CosyVoice 3 weights not found where expected" && exit 1)
 
