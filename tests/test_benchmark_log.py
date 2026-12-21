@@ -48,6 +48,28 @@ class BenchmarkLog(unittest.TestCase):
         self.assertNotIn(fake_key, rows[0]["error"])
         self.assertEqual(rows[0]["error"], "REDACTED")
 
+    def test_schema_migration_preserves_old_rows_under_renamed_column(self):
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        old_fields = ["session_id", "job_id", "voice_profile", "language", "char_count",
+                      "precision", "cuda_used", "queue_wait_s", "generation_s", "audio_s",
+                      "rtf", "vram_peak_mb", "download_s", "total_request_to_file_s", "result", "error"]
+        with open(benchmark_log.GENERATIONS_CSV, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=old_fields)
+            w.writeheader()
+            w.writerow({"session_id": "old1", "job_id": "j_old", "voice_profile": "Thomas_FR",
+                        "language": "fr", "char_count": "10", "precision": "fp32",
+                        "cuda_used": "non disponible", "queue_wait_s": "0.1", "generation_s": "5.0",
+                        "audio_s": "2.0", "rtf": "2.5", "vram_peak_mb": "non disponible",
+                        "download_s": "0.1", "total_request_to_file_s": "5.2", "result": "done",
+                        "error": "non disponible"})
+        benchmark_log.append_generation({"session_id": "new1", "job_id": "j_new", "original_duration_s": "3.0"})
+        rows = list(csv.DictReader(open(benchmark_log.GENERATIONS_CSV, encoding="utf-8")))
+        self.assertEqual(rows[0]["session_id"], "old1")
+        self.assertEqual(rows[0]["original_duration_s"], "2.0")  # migrated from audio_s, value unchanged
+        self.assertEqual(rows[0]["variant"], benchmark_log.NOT_AVAILABLE)  # new column, backfilled
+        self.assertEqual(rows[1]["session_id"], "new1")
+        self.assertEqual(rows[1]["original_duration_s"], "3.0")
+
     def test_report_regenerates_without_crashing_on_empty_or_populated_data(self):
         path = benchmark_log.regenerate_report()
         self.assertTrue(path.exists())

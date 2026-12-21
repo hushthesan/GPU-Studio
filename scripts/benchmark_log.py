@@ -41,11 +41,18 @@ SESSION_FIELDS = [
 ]
 
 GENERATION_FIELDS = [
-    "session_id", "job_id", "voice_profile", "language", "char_count",
-    "precision", "cuda_used", "queue_wait_s", "generation_s", "audio_s",
-    "rtf", "vram_peak_mb", "download_s", "total_request_to_file_s",
-    "result", "error",
+    "session_id", "job_id", "voice_profile", "language", "variant",
+    "char_count", "text", "instruct_used", "precision", "speed_requested",
+    "acceleration_method", "cuda_used", "gpu_model",
+    "queue_wait_s", "model_load_s", "generation_s", "postproc_s",
+    "original_duration_s", "final_duration_s", "rtf", "vram_peak_mb",
+    "download_s", "total_request_to_file_s", "cost_estimated_usd",
+    "cost_real_usd", "result", "error",
 ]
+# 2026-12-21: renamed from the first schema (audio_s -> original_duration_s)
+# when tone/speed/hesitation tuning needed new columns - old rows are
+# migrated in place (values carried under the new name), never dropped.
+_GENERATION_FIELD_RENAMES = {"audio_s": "original_duration_s"}
 
 _SECRET_LIKE_RE = re.compile(r"^[A-Za-z0-9_\-+/=]{32,}$")
 # Fields allowed to hold a long opaque-looking string because we generate
@@ -69,8 +76,40 @@ def _sanitize_row(row: dict, fields: list[str]) -> dict:
     return out
 
 
-def _append_csv(path: pathlib.Path, fields: list[str], row: dict) -> None:
+def _migrate_schema_if_needed(path: pathlib.Path, fields: list[str], renames: dict[str, str]) -> None:
+    """Widen an existing CSV to a new, larger field set without losing or
+    altering any value already recorded. Old column names in `renames` are
+    carried over under their new name; any other old column no longer in
+    `fields` is dropped (never silently merged into the wrong place); any
+    new column absent from old rows becomes NOT_AVAILABLE, exactly like a
+    missing field on a fresh row - this is a layout migration, not a
+    retroactive edit of any measurement."""
+    if not path.exists():
+        return
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        existing_fields = reader.fieldnames or []
+        rows = list(reader)
+    if existing_fields == fields:
+        return
+    migrated = []
+    for old_row in rows:
+        new_row = {}
+        for old_key, value in old_row.items():
+            new_key = renames.get(old_key, old_key)
+            if new_key in fields:
+                new_row[new_key] = value
+        migrated.append(new_row)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for row in migrated:
+            w.writerow(_sanitize_row(row, fields))
+
+
+def _append_csv(path: pathlib.Path, fields: list[str], row: dict, renames: dict[str, str] | None = None) -> None:
     BENCH_DIR.mkdir(parents=True, exist_ok=True)
+    _migrate_schema_if_needed(path, fields, renames or {})
     new_file = not path.exists()
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields)
@@ -84,7 +123,7 @@ def append_session(row: dict) -> None:
 
 
 def append_generation(row: dict) -> None:
-    _append_csv(GENERATIONS_CSV, GENERATION_FIELDS, row)
+    _append_csv(GENERATIONS_CSV, GENERATION_FIELDS, row, _GENERATION_FIELD_RENAMES)
 
 
 def _read_csv(path: pathlib.Path) -> list[dict]:
