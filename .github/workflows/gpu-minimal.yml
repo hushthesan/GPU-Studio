@@ -262,5 +262,43 @@ jobs:
           done
           test "$state" = "done"
 
+          # Download the result and confirm it is a genuinely valid, non-empty WAV.
+          curl -fsS http://127.0.0.1:3900/v1/jobs/$job_id/audio \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret" -o /tmp/v2-smoke.wav
+          python3 -c "
+          import wave
+          with wave.open('/tmp/v2-smoke.wav', 'rb') as w:
+              assert w.getnframes() > 0, 'empty WAV'
+              assert w.getframerate() == 24000, w.getframerate()
+              print('Downloaded WAV OK:', w.getnframes(), 'frames @', w.getframerate(), 'Hz')
+          "
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/v1/jobs/$job_id/audio)
+          test "$status" = "401"  # unauthenticated download must be rejected
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/v1/jobs/does-not-exist/audio \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret")
+          test "$status" = "404"  # unknown job
+
+          # Voice upload + reuse by name, without ever retransmitting the clip.
+          echo -n "fake-reference-clip-bytes-for-ci-only" > /tmp/fake_ref.wav
+          curl -fsS -X POST "http://127.0.0.1:3900/v1/voices/Thomas_FR?ext=wav" \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret" \
+            --data-binary @/tmp/fake_ref.wav
+          job_id2=$(curl -fsS -X POST http://127.0.0.1:3900/v1/generate \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret" \
+            -H "Content-Type: application/json" \
+            -d '{"text":"reused voice test","voice":"Thomas_FR"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["job_id"])')
+          state2="queued"
+          for i in $(seq 1 15); do
+            resp=$(curl -fsS http://127.0.0.1:3900/v1/jobs/$job_id2 -H "Authorization: Bearer ci-smoke-test-key-not-a-secret")
+            state2=$(echo "$resp" | python3 -c 'import sys,json;print(json.load(sys.stdin)["state"])')
+            if [ "$state2" = "done" ] || [ "$state2" = "error" ]; then break; fi
+            sleep 1
+          done
+          test "$state2" = "done"
+          status3=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3900/v1/generate \
+            -H "Authorization: Bearer ci-smoke-test-key-not-a-secret" -H "Content-Type: application/json" \
+            -d '{"text":"x","voice":"NeverUploaded"}')
+          test "$status3" = "400"  # unknown voice name must be rejected
+
           docker logs v2-smoke || true
           docker stop v2-smoke
