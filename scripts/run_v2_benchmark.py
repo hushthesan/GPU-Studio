@@ -247,6 +247,8 @@ def main():
                     gen_row["total_request_to_file_s"] = round(time.monotonic() - t_submit, 1)
                     gen_row["result"] = "done"
                     gen_rows.append(gen_row)
+                    if not first_generation_done:
+                        session_row["total_to_first_generation_s"] = round(time.monotonic() - t0, 1)
                     first_generation_done = True
                     log(t0, "%s/%s: saved %s (RTF=%s)" % (voice_name, label, dest, gen_row["rtf"]))
                 except Exception as ex:  # noqa: BLE001

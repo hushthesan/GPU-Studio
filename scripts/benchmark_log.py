@@ -48,6 +48,10 @@ GENERATION_FIELDS = [
 ]
 
 _SECRET_LIKE_RE = re.compile(r"^[A-Za-z0-9_\-+/=]{32,}$")
+# Fields allowed to hold a long opaque-looking string because we generate
+# the value ourselves and know it is never a credential (job/session ids are
+# plain random identifiers, not secrets; image_digest is a public sha256).
+_EXEMPT_FROM_SECRET_HEURISTIC = {"image_digest", "job_id", "session_id"}
 
 
 def _sanitize_row(row: dict, fields: list[str]) -> dict:
@@ -59,7 +63,7 @@ def _sanitize_row(row: dict, fields: list[str]) -> dict:
         if v is None or v == "":
             v = NOT_AVAILABLE
         s = str(v)
-        if s in env_secret_values or (_SECRET_LIKE_RE.match(s) and f not in ("image_digest",)):
+        if s in env_secret_values or (_SECRET_LIKE_RE.match(s) and f not in _EXEMPT_FROM_SECRET_HEURISTIC):
             s = "REDACTED"
         out[f] = s
     return out
