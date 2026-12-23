@@ -30,6 +30,6 @@ from voxcpm import VoxCPM; print('VoxCPM import OK'); \
 m = VoxCPM.from_pretrained(hf_model_id='/opt/voxcpm/model', device='cpu', optimize=False, load_denoiser=False, local_files_only=True); \
 print('VoxCPM.from_pretrained (CPU, no-optimize) OK - weights load for real')"
 
-COPY scripts/voxcpm_salad_gateway.py /opt/gpu-studio/gateway.py
+COPY gateway/voxcpm_salad_gateway.py /opt/gpu-studio/gateway.py
 RUN mkdir -p /data/voices
 ENTRYPOINT ["python3", "/opt/gpu-studio/gateway.py"]
