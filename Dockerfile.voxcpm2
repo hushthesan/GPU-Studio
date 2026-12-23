@@ -1,0 +1,35 @@
+FROM pytorch/pytorch:2.11.0-cuda12.6-cudnn9-runtime
+
+# --break-system-packages: this base image's Python 3.12 is PEP-668
+# "externally managed" - confirmed via a real failed GPU deploy attempt
+# whose container logs showed "error: externally-managed-environment".
+# torchaudio==2.11.0 (not 2.11.1 - that version has no cu126 wheel, also
+# confirmed via a real failed attempt's pip error output) matches the
+# torch==2.11.0+cu126 already preinstalled in this image.
+RUN pip install --no-cache-dir --break-system-packages \
+    'torch==2.11.0' 'torchaudio==2.11.0' \
+    --index-url https://download.pytorch.org/whl/cu126 \
+    && pip install --no-cache-dir --break-system-packages voxcpm
+
+# Bake VoxCPM2's weights into the image at build time (this GitHub Actions
+# runner, not a rented GPU) so no download happens during Salad's billable
+# GPU time - same reasoning as Dockerfile.voice's CosyVoice 3 bake-in.
+ENV VOXCPM_HF_MODEL_ID=/opt/voxcpm/model
+RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('openbmb/VoxCPM2', local_dir='/opt/voxcpm/model')"
+
+# Real component-load check at build time (CPU, no GPU on this runner) -
+# not just a pip dependency resolution: this actually imports torch/voxcpm
+# and loads the baked-in weights into memory. optimize=False and
+# load_denoiser=False skip the CUDA-only warmup generate and the separate
+# denoiser network download; device=cpu is only for this build-time check,
+# the real gateway (gateway.py) always requests device=cuda at runtime.
+RUN python3 -c "\
+import torch; print('torch', torch.__version__, 'cuda build:', torch.version.cuda); \
+import torchaudio; print('torchaudio', torchaudio.__version__); \
+from voxcpm import VoxCPM; print('VoxCPM import OK'); \
+m = VoxCPM.from_pretrained(hf_model_id='/opt/voxcpm/model', device='cpu', optimize=False, load_denoiser=False, local_files_only=True); \
+print('VoxCPM.from_pretrained (CPU, no-optimize) OK - weights load for real')"
+
+COPY scripts/voxcpm_salad_gateway.py /opt/gpu-studio/gateway.py
+RUN mkdir -p /data/voices
+ENTRYPOINT ["python3", "/opt/gpu-studio/gateway.py"]
