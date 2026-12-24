@@ -32,18 +32,33 @@ PORT = int(os.environ.get("PORT", "8000"))
 
 os.makedirs(VOICES_DIR, exist_ok=True)
 
-print("Loading torch/voxcpm...", file=sys.stderr, flush=True)
+print("[STAGE=import] Loading torch/voxcpm...", file=sys.stderr, flush=True)
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from voxcpm import VoxCPM  # noqa: E402
 
+if not torch.cuda.is_available():
+    # Fail loudly and immediately rather than letting VoxCPM silently fall
+    # back to CPU - device="cuda" below would raise anyway, but this gives
+    # an explicit, unambiguous log line before any heavier work starts.
+    print("[STAGE=fatal] torch.cuda.is_available() is False - no silent CPU fallback", file=sys.stderr, flush=True)
+    raise SystemExit(1)
+print("[STAGE=import] CUDA available: %s" % torch.cuda.get_device_name(0), file=sys.stderr, flush=True)
+
 _MODEL_ID = os.environ.get("VOXCPM_HF_MODEL_ID", "openbmb/VoxCPM2")
 _IS_LOCAL = os.path.isdir(_MODEL_ID)
 _t0 = time.monotonic()
+print("[STAGE=model_load] Loading VoxCPM2 (optimize=False - no torch.compile warmup)...", file=sys.stderr, flush=True)
 _MODEL = VoxCPM.from_pretrained(
     hf_model_id=_MODEL_ID,
     device="cuda",
-    optimize=True,
+    # optimize=True triggers a torch.compile JIT warmup (10 full generation
+    # iterations) which took several minutes on a cold Salad GPU and blew
+    # past the API-wait budget before the HTTP server even started -
+    # confirmed via real container logs from the prior GPU run. optimize=False
+    # skips that JIT compile+warmup entirely; the model still runs on CUDA,
+    # just without the compiled-kernel speedup.
+    optimize=False,
     # No denoiser: it pulls a separate modelscope model
     # (iic/speech_zipenhancer_ans_multiloss_16k_base) over the network at
     # load time, which would be a real download happening during billable
@@ -54,7 +69,9 @@ _MODEL = VoxCPM.from_pretrained(
 )
 _LOAD_S = round(time.monotonic() - _t0, 2)
 _SAMPLE_RATE = getattr(_MODEL.tts_model, "sample_rate", 16000)
-print("Model loaded in %.2fs, sample_rate=%s" % (_LOAD_S, _SAMPLE_RATE), file=sys.stderr, flush=True)
+print("[STAGE=model_load] Model loaded in %.2fs, sample_rate=%s, device=%s" % (
+    _LOAD_S, _SAMPLE_RATE, next(_MODEL.tts_model.parameters()).device
+), file=sys.stderr, flush=True)
 
 _request_count = 0
 
@@ -136,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
 
                 cold = _request_count == 0
                 _request_count += 1
+                stage = "first_generation" if cold else "subsequent_generation"
+                print("[STAGE=%s] #%d starting" % (stage, _request_count), file=sys.stderr, flush=True)
                 torch.cuda.reset_peak_memory_stats()
                 t_gen0 = time.monotonic()
                 wav = _MODEL.generate(
@@ -147,6 +166,7 @@ class Handler(BaseHTTPRequestHandler):
                     denoise=False,
                 )
                 gen_s = round(time.monotonic() - t_gen0, 3)
+                print("[STAGE=%s] #%d done in %.3fs" % (stage, _request_count, gen_s), file=sys.stderr, flush=True)
                 peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1)
                 wav_bytes = _wav_bytes_from_float(wav, _SAMPLE_RATE)
                 audio_s = round(len(wav) / _SAMPLE_RATE, 3)
@@ -186,5 +206,5 @@ class DualStackHTTPServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     server = DualStackHTTPServer(("::", PORT), Handler)
-    print("Serving on [::]:%d (dual-stack)" % PORT, file=sys.stderr, flush=True)
+    print("[STAGE=api_start] Serving on [::]:%d (dual-stack)" % PORT, file=sys.stderr, flush=True)
     server.serve_forever()
